@@ -1,0 +1,12 @@
+.swift-cache/
+Portal.app/
+.DS_Store
+dist/
+LOCAL.md
+AGENTS.md
+HANDOFF.md
+build.sh
+figma/*
+!figma/icons/
+figma/icons/*
+!figma/icons/Portal.icns
