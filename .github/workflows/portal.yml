@@ -23,7 +23,8 @@ jobs:
         run: |
           set -euo pipefail
           bash -n scripts/package.sh
-          bash -n Tests/capture.sh
+          test -z "$(git ls-files -- figma Test Tests)"
+          test -s Resources/Portal.icns
           test -s "releases/$(cat VERSION).md"
           for locale in zh-Hans zh-Hant zh-HK ja ko es; do
             test -s "docs/README.$locale.md"

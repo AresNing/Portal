@@ -11,7 +11,7 @@ trap 'rm -rf "$work"' EXIT
 app="$work/Portal.app"
 bundle="$app/Contents"
 mkdir -p "$bundle/MacOS" "$bundle/Resources" dist
-cp figma/icons/Portal.icns "$bundle/Resources/"
+cp Resources/Portal.icns "$bundle/Resources/"
 cat > "$bundle/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -30,7 +30,6 @@ PLIST
 plutil -lint "$bundle/Info.plist"
 sources=(main.swift Panels.swift Library.swift Preferences.swift Localization.swift)
 flags=(-module-cache-path "$PWD/.swift-cache" -swift-version 5 -target arm64-apple-macosx14.0)
-swiftc "${flags[@]}" -D CAPTURE_E2E -typecheck "${sources[@]}" Tests/Capture.swift
 swiftc "${flags[@]}" -O "${sources[@]}" -o "$bundle/MacOS/Portal"
 codesign --force --sign - "$app"
 name="Portal-$version-macOS-arm64.zip"

@@ -7,11 +7,11 @@ bash scripts/package.sh
 (cd dist && shasum -a 256 -c SHA256SUMS)
 ```
 
-The script builds a separate app with an ad hoc signature and the public bundle ID io.github.AresNing.Portal. It type-checks the capture harness, verifies the extracted arm64 executable, runs localization and geometry tests, and writes a ZIP and checksum in dist/. Local builds and downloads may require separate Screen Recording permission.
+The script builds a separate app with an ad hoc signature and the public bundle ID io.github.AresNing.Portal. It verifies the extracted arm64 executable, runs localization and geometry tests, and writes a ZIP and checksum in dist/. Local builds and downloads may require separate Screen Recording permission.
 
 ## Manual QA
 
-Unzip the release into a clean directory. With other copies closed, run `Portal.app/Contents/MacOS/Portal --smoke` in a desktop session. This uses synthetic frames and can beep. For real capture run `bash Tests/capture.sh` from the checkout in a desktop session with Screen Recording permission. The fixture opens a test window and checks cropping, alerts, freezing and teardown. Never attach private screen captures to bug reports.
+Unzip the release into a clean directory. With other copies closed, run `Portal.app/Contents/MacOS/Portal --smoke` in a desktop session. This uses synthetic frames and can beep. For real capture, use a disposable test window with Screen Recording permission. Check the selected corners, cover the source, change its contents, verify a single alert, then delete the mirror. Never attach private screen captures to bug reports.
 
 ## Publishing
 
