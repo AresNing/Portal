@@ -128,3 +128,24 @@ struct HoverIntent {
     return now - since >= 0.25 ? Set(targets) : []
   }
 }
+
+extension DemandBook {
+  var sources: [UUID: [UUID: Subscription]] {
+    var groups = [UUID: [UUID: Subscription]]()
+    for (id, subscription) in active {
+      groups[subscription.demand.source, default: [:]][id] = subscription
+    }
+    return groups
+  }
+}
+
+struct FrameClock {
+  private var next: Double?
+  mutating func accept(_ time: Double, fps: Int) -> Bool {
+    guard fps > 0, time.isFinite else { return false }
+    let period = 1 / Double(fps)
+    if let next, time + 0.002 < next { return false }
+    next = max(time, (next ?? time) - period) + period
+    return true
+  }
+}

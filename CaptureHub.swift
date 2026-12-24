@@ -3,7 +3,14 @@ import ScreenCaptureKit
 
 // All ownership transitions run on the main queue. Async completions must still own their slot.
 final class CaptureHub: NSObject {
-  final class Session {
+  private final class Session {
+    let router = FrameRouter()
+    var lanes = [UUID: FrameLane]()
+    var config: SCStreamConfiguration?
+    var updating = false
+    var lowerAt: TimeInterval?
+    var rate = 12
+    var lastActive = Set<UUID>()
     let key: UUID
     let id = UUID()
     let source: UUID
@@ -106,12 +113,7 @@ final class CaptureHub: NSObject {
       s.consumers[$0.mirrorID]?.demand.binding == $0.bindingRevision }
   }
   func sync() {
-    var desired = [UUID: [UUID: Subscription]]()
-    if !suspended && !denied {
-      for (id, sub) in owner.demands.active {
-        desired[id, default: [:]][id] = sub
-      }
-    }
+    let desired = suspended || denied ? [:] : owner.demands.sources
     let active = suspended || denied ? Set<UUID>() : Set(owner.demands.active.keys)
     for c in owner.cards where c.sourceID != nil {
       if previous.contains(c.mirrorID) && !active.contains(c.mirrorID) {
@@ -129,17 +131,20 @@ final class CaptureHub: NSObject {
     for s in Array(sessions.values) {
       if desired[s.key]?.values.first?.demand.source != s.source {
         let ordinary = owner.cards.contains { c in
-          c.mirrorID == s.key && !c.closed && !c.frozen && !c.masked && !c.stopped && c.sourceID == s.source
+          s.lastActive.contains(c.mirrorID) && !c.closed && !c.frozen && !c.masked && !c.stopped && c.sourceID == s.source
         }
         s.consumers = [:]
         s.output?.enabled = false
+        s.router.replace([:])
+        s.lanes = [:]
+        s.lowerAt = nil
         if ordinary && !s.starting && s.stream != nil && !s.stopping { sleep(s) }
         else { stop(s) }
       }
     }
     var scheduled = Set<UUID>()
     for card in owner.cards {
-      let key = card.mirrorID
+      guard let key = card.sourceID else { continue }
       guard let subs = desired[key], scheduled.insert(key).inserted else { continue }
       guard let source = subs.values.first?.demand.source else { continue }
       let s = sessions[key] ?? Session(key, source)
@@ -148,6 +153,8 @@ final class CaptureHub: NSObject {
       if s.grace.expired(at: now) { stop(s); continue }
       s.grace.resume()
       s.consumers = subs
+      s.lastActive = Set(subs.keys)
+      if s.stream != nil { route(s) }
       s.output?.enabled = true
       if s.stream == nil && !s.starting && s.retry == nil {
         let previewOnly = subs.values.allSatisfy { !$0.demand.visible && !$0.demand.watch }
@@ -226,28 +233,26 @@ final class CaptureHub: NSObject {
         config.preservesAspectRatio = false
         config.scalesToFit = true
         config.queueDepth = 3
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 12)
+        s.rate = s.consumers.values.contains { $0.demand.visible || $0.demand.watch } ? 12 : 4
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(s.rate))
+        s.config = config
+        s.updating = false
         let out = Frames(c.region)
         let stream = SCStream(filter: filter, configuration: config, delegate: out)
         s.stream = stream
         s.output = out
-        c.output = out
-        c.stream = stream
-        out.receive = { [weak self, weak s] image in
-          guard let self, let s, self.valid(s, g), !app.isTerminated else { return }
-          guard self.members(s).contains(where: { $0 === c }) else { return }
-          if s.starting {
-            s.starting = false
-            self.queue.finish(s.key)
-            self.drain()
-          }
-          s.retries = 0
-          c.accept(image)
-        }
+        let router = s.router
+        out.forward = { router.push($0) }
+        self.route(s)
         out.state = { [weak self, weak s] state in
           guard let self, let s, self.valid(s, g) else { return }
           if state == .stopped { self.failure(s, g) }
-          else { self.members(s).forEach { $0.interrupt(state) } }
+          else {
+            s.router.replace([:])
+            s.lanes = [:]
+            self.members(s).forEach { $0.interrupt(state) }
+            self.route(s)
+          }
         }
         try stream.addStreamOutput(out, type: .screen, sampleHandlerQueue: DispatchQueue(label: "portal.frames"))
         try await stream.startCapture()
@@ -277,6 +282,9 @@ final class CaptureHub: NSObject {
     s.generation += 1
     s.retry?.cancel()
     s.retry = nil
+    s.router.replace([:])
+    s.lanes = [:]
+    s.output?.enabled = false
     s.output?.receive = nil
     s.output?.state = nil
     let stream = s.stream
@@ -292,6 +300,7 @@ final class CaptureHub: NSObject {
         defer { self.drain() }
         s.stream = nil
         s.output = nil
+        s.config = nil
         s.starting = false
         s.stopping = false
         if retry && !s.consumers.isEmpty && !self.denied && !self.suspended {
@@ -482,6 +491,155 @@ extension CaptureHub {
         c.waitStage = stage
         c.layoutMirror()
       }
+    }
+  }
+}
+
+// The stream queue snapshots immutable consumer identities before any crop.
+// Each lane has one render in flight, including delivery to the main queue.
+private final class FrameLane {
+  let token: Subscription
+  let rect: CGRect
+  let fps: Int
+  let deliver: (CGImage?) -> Void
+  private let lock = NSLock()
+  private var clock = FrameClock()
+  private var queued = [CIImage]()
+  private var busy = false
+  private var cancelled = false
+  private var gap = false
+
+  init(_ token: Subscription, rect: CGRect, fps: Int, deliver: @escaping (CGImage?) -> Void) {
+    self.token = token
+    self.rect = rect
+    self.fps = fps
+    self.deliver = deliver
+  }
+  func cancel() { lock.withLock { cancelled = true; queued.removeAll() } }
+
+  func push(_ image: CIImage, time: Double, renderer: CIContext) {
+    let start = lock.withLock { () -> Bool in
+      guard !cancelled, token.demand.watch || clock.accept(time, fps: fps) else { return false }
+      if queued.count >= (token.demand.watch ? 3 : 1) {
+        gap = token.demand.watch
+        queued.removeAll()
+      }
+      queued.append(image)
+      guard !busy else { return false }
+      busy = true
+      return true
+    }
+    if start { render(renderer) }
+  }
+
+  private func render(_ renderer: CIContext) {
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      guard let self else { return }
+      let frame = self.lock.withLock { () -> CIImage? in
+        guard !self.cancelled, !self.queued.isEmpty else { self.busy = false; return nil }
+        return self.queued.removeFirst()
+      }
+      guard let frame else { return }
+      let crop = cropBox(self.rect, width: frame.extent.width, height: frame.extent.height)
+        .intersection(frame.extent)
+      let result = crop.isEmpty ? nil : renderer.createCGImage(frame, from: crop)
+      DispatchQueue.main.async {
+        let lost = self.lock.withLock { () -> Bool in
+          defer { self.gap = false }
+          return self.gap
+        }
+        guard !self.lock.withLock({ self.cancelled }) else { return }
+        if lost { self.deliver(nil) } else { self.deliver(result) }
+        self.render(renderer)
+      }
+    }
+  }
+}
+
+private final class FrameRouter {
+  private let lock = NSLock()
+  private var lanes = [UUID: FrameLane]()
+  private var latest: CIImage?
+  private let renderer = CIContext(options: [.cacheIntermediates: false])
+  func replace(_ next: [UUID: FrameLane]) {
+    lock.withLock {
+      for (id, lane) in lanes where next[id] !== lane { lane.cancel() }
+      if let latest {
+        for (id, lane) in next where lanes[id] == nil {
+          lane.push(latest, time: ProcessInfo.processInfo.systemUptime, renderer: renderer)
+        }
+      }
+      lanes = next
+      if next.isEmpty { latest = nil }
+    }
+  }
+  func push(_ image: CIImage) {
+    let time = ProcessInfo.processInfo.systemUptime
+    lock.withLock {
+      guard !lanes.isEmpty else { return }
+      latest = image
+      for lane in lanes.values { lane.push(image, time: time, renderer: renderer) }
+    }
+  }
+}
+
+extension CaptureHub {
+  private func route(_ s: Session) {
+    let g = s.generation
+    var next = [UUID: FrameLane]()
+    for c in members(s) {
+      let id = c.mirrorID
+      guard let token = s.consumers[id] else { continue }
+      let fps = token.demand.watch || token.demand.visible ? 12 : 4
+      if let old = s.lanes[id], old.token == token && old.fps == fps {
+        next[id] = old
+        continue
+      }
+      next[id] = FrameLane(token, rect: c.region, fps: fps) { [weak self, weak s, weak c] image in
+        guard let self, let s, let c, self.valid(s, g), s.consumers[id] == token,
+          c.bindingRevision == token.demand.binding, !c.source.isTerminated,
+          !c.closed, !c.masked, !c.frozen, !c.stopped else { return }
+        guard let image else { c.interrupt(.suspended); return }
+        if s.starting {
+          s.starting = false
+          self.queue.finish(s.key)
+          self.drain()
+        }
+        s.retries = 0
+        c.accept(image)
+      }
+    }
+    s.lanes = next
+    s.router.replace(next)
+    adjust(s)
+  }
+
+  private func adjust(_ s: Session) {
+    guard let stream = s.stream, let config = s.config, !s.stopping, !s.updating else { return }
+    let fps = s.lanes.values.map { $0.fps }.max() ?? 0
+    guard fps > 0, fps != s.rate else { s.lowerAt = nil; return }
+    if fps < s.rate {
+      if s.lowerAt == nil {
+        s.lowerAt = now + 0.5
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak s] in
+          if let s { self?.adjust(s) }
+        }
+        return
+      }
+      guard now >= (s.lowerAt ?? 0) else { return }
+    }
+    s.lowerAt = nil
+    s.updating = true
+    let generation = s.generation
+    Task { @MainActor in
+      config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+      do {
+        try await stream.updateConfiguration(config)
+        guard self.valid(s, generation) else { return }
+        s.updating = false
+        s.rate = fps
+        self.adjust(s)
+      } catch { self.failure(s, generation) }
     }
   }
 }

@@ -55,6 +55,18 @@ import Foundation
     precondition(hover.update(ids, at: 0.25, dragging: false).count == 3)
     precondition(hover.update(ids, at: 0.26, dragging: true).isEmpty)
     print("PASS 4 reserved slot, promotion, hover")
+    let all = Dictionary(uniqueKeysWithValues: ids.map { ($0, visible(0)) })
+    _ = book.apply(all, version: 5)
+    precondition(book.sources.count == 1 && book.sources[source]?.count == 20)
+    let retired = book.active[ids[1]]
+    _ = book.apply([ids[0]: watch], version: 6)
+    precondition(book.sources.count == 1 && book.active[ids[1]] == nil)
+    _ = book.apply([ids[1]: watch], version: 7)
+    precondition(book.sources.count == 1 && book.active[ids[1]] != retired)
+    var clock = FrameClock()
+    let accepted = (0..<12).filter { clock.accept(Double($0)/12, fps: 4) }
+    precondition(accepted == [0,3,6,9])
+    print("PASS 5 one source, independent consumers, stale subscription, pacing")
     print("PASS 1 layout, revision, page delta, hidden watch")
   }
 }

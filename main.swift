@@ -45,7 +45,8 @@ final class Frames: NSObject, SCStreamOutput, SCStreamDelegate {
     set { lock.withLock { running = newValue } }
   }
   let rect: CGRect
-  let renderer = CIContext(options: [.cacheIntermediates: false])
+  var forward: ((CIImage) -> Void)?
+  lazy var renderer = CIContext(options: [.cacheIntermediates: false])
   var receive: ((CGImage) -> Void)?
   var state: ((SCFrameStatus) -> Void)?
   private var paused = false
@@ -67,7 +68,11 @@ final class Frames: NSObject, SCStreamOutput, SCStreamDelegate {
       return
     }
     guard status == .complete || status == .started, let pb = buffer.imageBuffer else { return }
-    render(CIImage(cvPixelBuffer: pb))
+    guard enabled else { return }
+    if let forward {
+      paused = false
+      forward(CIImage(cvPixelBuffer: pb))
+    } else { render(CIImage(cvPixelBuffer: pb)) }
   }
   func render(_ im: CIImage) {
     guard enabled else { return }
