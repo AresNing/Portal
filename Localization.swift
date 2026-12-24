@@ -126,6 +126,7 @@ private let hongKongOverrides: [String: String] = [
 
 // Simplified Chinese key → Traditional Chinese, English, Japanese, Korean, Spanish.
 private let translations: [String: [String]] = [
+  "重新关联": ["重新關聯", "Relink", "再関連付け", "다시 연결", "Volver a vincular"],
   "外观": ["外觀", "Appearance", "外観", "모양", "Apariencia"],
   "界面": ["介面", "Interface", "インターフェイス", "인터페이스", "Interfaz"],
   "语言": ["語言", "Language", "言語", "언어", "Idioma"],

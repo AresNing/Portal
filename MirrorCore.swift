@@ -34,3 +34,38 @@ struct DemandBook {
     return Set(previous.keys).union(active.keys).filter { previous[$0] != active[$0] }
   }
 }
+
+struct BindingCheck {
+  let aspect: CGFloat
+  let rect: CGRect
+  func fits(_ size: CGSize) -> Bool {
+    size.height > 0 && aspect > 0 && abs(size.width / size.height / aspect - 1) <= 0.15 &&
+      CGRect(x: 0, y: 0, width: 1, height: 1).contains(rect) &&
+      rect.width * size.width >= 48 && rect.height * size.height >= 32
+  }
+}
+
+struct Candidate {
+  private(set) var generation = 0
+  private(set) var due: TimeInterval?
+  mutating func cancel() {
+    generation += 1
+    due = nil
+  }
+  mutating func start(_ now: TimeInterval) -> Int {
+    if due == nil { due = now + 0.350 }
+    return generation
+  }
+  func valid(_ token: Int, at now: TimeInterval) -> Bool {
+    generation == token && due.map { now >= $0 } == true
+  }
+}
+struct Watch {
+  var base: [UInt8]?
+  func changed(_ sample: [UInt8]) -> Bool {
+    guard let old = base, sample.count == old.count, !sample.isEmpty else { return false }
+    var changed = 0
+    for i in sample.indices where abs(Int(sample[i]) - Int(old[i])) > 32 { changed += 1 }
+    return changed * 100 >= sample.count * 9
+  }
+}

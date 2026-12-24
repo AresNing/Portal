@@ -96,7 +96,7 @@ def build(root):
     sp.run(["codesign", "-f", "-s", "-", app], check=True)
     main = root / "main.swift"
     main.write_text(instrument(Path("main.swift").read_text()))
-    sp.run(flags + ["-D", "CAPTURE_E2E", main, "MirrorCore.swift", "Panels.swift", "Library.swift",
+    sp.run(flags + ["-D", "CAPTURE_E2E", main, "MirrorCore.swift", "CaptureHub.swift", "Panels.swift", "Library.swift",
                     "Preferences.swift", "Localization.swift", "Tests/Phase0.swift",
                     "-o", root / "bench"], check=True)
 

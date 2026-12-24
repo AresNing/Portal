@@ -28,7 +28,7 @@ cat > "$bundle/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$bundle/Info.plist"
-sources=(main.swift MirrorCore.swift Panels.swift Library.swift Preferences.swift Localization.swift)
+sources=(main.swift MirrorCore.swift CaptureHub.swift Panels.swift Library.swift Preferences.swift Localization.swift)
 flags=(-module-cache-path "$PWD/.swift-cache" -swift-version 5 -target arm64-apple-macosx14.0)
 swiftc "${flags[@]}" -O "${sources[@]}" -o "$bundle/MacOS/Portal"
 codesign --force --sign - "$app"

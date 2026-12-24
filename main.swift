@@ -21,15 +21,6 @@ func cropBox(_ rect: CGRect, width: CGFloat, height: CGFloat) -> CGRect {
 func screenRect(_ r: CGRect, top: CGFloat) -> CGRect {
   CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height)
 }
-struct Watch {
-  var base: [UInt8]?
-  func changed(_ sample: [UInt8]) -> Bool {
-    guard let old = base, sample.count == old.count, !sample.isEmpty else { return false }
-    var changed = 0
-    for i in sample.indices where abs(Int(sample[i]) - Int(old[i])) > 32 { changed += 1 }
-    return changed * 100 >= sample.count * 9
-  }
-}
 let mint = NSColor(srgbRed: 0.44, green: 0.97, blue: 0.78, alpha: 1)
 let ink = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 1)
 func label(_ text: String, _ size: CGFloat, _ color: NSColor = .white) -> NSTextField {
@@ -112,6 +103,9 @@ final class Card: NSObject {
   var bindingRevision = 1
   var region = CGRect.zero
   var windowID: UInt32 = 0
+  var aspect: CGFloat = 1
+  var candidate = Candidate()
+  var masked = false
   var previewing = false
   var wantsDisplay = true
   let w: FloatingPanel
@@ -136,6 +130,7 @@ final class Card: NSObject {
   var watcher: Watch? {
     didSet {
       owner?.layoutChanged()
+      candidate.cancel()
       pending?.invalidate()
       pending = nil
     }
@@ -151,7 +146,7 @@ final class Card: NSObject {
   #endif
   var output: Frames?
   var sampleTimer: Timer?
-  let source: NSRunningApplication
+  var source: NSRunningApplication
   var remove: (() -> Void)?
   init(frame: CGRect, source: NSRunningApplication) {
     w = FloatingPanel(frame, radius: 10)
@@ -285,6 +280,7 @@ final class Card: NSObject {
     owner?.library.refreshDock()
   }
   func alert(_ text: String) {
+    if let last, !frozen { show(last) }
     alertCount += 1
     wantsDisplay = true
     owner?.layoutChanged()
@@ -303,13 +299,21 @@ final class Card: NSObject {
     defer { layoutMirror() }
     stopped = state == .stopped
     paused = true
-    watcher = nil
-    buttons[1].title = tr("监控")
-    buttons.prefix(2).forEach { $0.isEnabled = false }
-    if stopped { alert(tr("连接已断开 · 请重新框选")) } else { status.stringValue = tr("Ⅱ   来源暂停更新 · 监控已取消") }
+    candidate.cancel()
+    pending?.invalidate()
+    pending = nil
+    buttons[0].isEnabled = false
+    buttons[1].isEnabled = watcher != nil
+    status.stringValue = tr("来源暂停")
+    if stopped {
+      watcher = nil
+      buttons[1].title = tr("监控")
+      buttons[1].isEnabled = false
+      status.stringValue = tr("连接已断开 · 请重新框选")
+    }
   }
   func accept(_ frame: CGImage) {
-    guard !closed, !stopped else { return }
+    guard !closed, !stopped, !masked, !frozen || sourceID == nil else { return }
     let first = last == nil
     if first || paused {
       paused = false
@@ -332,16 +336,27 @@ final class Card: NSObject {
         image.layer?.add(lift, forKey: "lift")
       }
     }
-    guard let watcher else { return }
+    guard var watcher else { return }
+    if watcher.base == nil {
+      watcher.base = fingerprint(frame)
+      self.watcher = watcher
+      return
+    }
     // 静态窗口可能只产生一次新帧，回到基准时立即取消待发提醒。
     guard watcher.changed(fingerprint(frame)) else {
+      candidate.cancel()
       pending?.invalidate()
       pending = nil
       return
     }
     if pending == nil {
+      let token = candidate.start(ProcessInfo.processInfo.systemUptime)
       pending = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
         guard let self, self.watcher != nil else { return }
+        guard !self.closed, !self.paused, !self.masked, !self.frozen,
+          self.candidate.valid(token, at: ProcessInfo.processInfo.systemUptime),
+          self.sourceID == nil || (!self.source.isTerminated && CGPreflightScreenCaptureAccess())
+        else { return }
         self.watcher = nil
         self.buttons[1].title = tr("监控")
         self.alert(tr("画面已变化 · 点击监控重新启用"))
@@ -354,17 +369,14 @@ final class Card: NSObject {
     owner?.layoutChanged()
     sampleTimer?.invalidate()
     watcher = nil
-    output?.state = nil
-    output?.receive = nil
+    if sourceID == nil {
+      output?.state = nil
+      output?.receive = nil
+    }
     output = nil
+    stream = nil
     last = nil
     image.image = nil
-    stream?.stopCapture(completionHandler: { [weak self] error in
-      #if CAPTURE_E2E
-        DispatchQueue.main.async { self?.didStopCapture = error == nil }
-      #endif
-    })
-    stream = nil
     w.close()
     remove?()
   }
@@ -393,6 +405,8 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
   static let orbitIcon = orbitMenuIcon()
   var item: NSStatusItem!
   var cards = [Card]()
+  lazy var hub = CaptureHub(self)
+  weak var relinking: Card?
   var demands = DemandBook()
   var layoutPending = false
   func layoutChanged() {
@@ -410,6 +424,7 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     let next = demands.version + 1
     _ = demands.apply(snapshot, version: next)
+    hub.sync()
   }
   var overlay: Overlay?
   var escape: Any?
@@ -479,6 +494,7 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
     NSWorkspace.shared.notificationCenter.addObserver(
       self, selector: #selector(retryShortcuts(_:)),
       name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+    hub.observe()
     capsule = Capsule(self)
     hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
       self?.hover()
@@ -513,6 +529,7 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func applicationDidChangeScreenParameters(_ notification: Notification) { capsule?.position() }
   func hover() {
+    hub.checkAccess()
     guard overlay == nil else { return }
     let point = NSEvent.mouseLocation
     let now = ProcessInfo.processInfo.systemUptime
@@ -652,6 +669,8 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
   }
   func finish(_ r: CGRect?) {
+    let replacement = relinking
+    relinking = nil
     if let escape {
       NSEvent.removeMonitor(escape)
       self.escape = nil
@@ -678,6 +697,10 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
         frame.contains(CGPoint(x: pick.midX, y: pick.midY))
       else { continue }
       guard normalized(pick, in: frame) != nil else { break }
+      if let replacement {
+        Task { @MainActor in await self.hub.relink(replacement, id, pid, pick) }
+        return
+      }
       let group = captureGroup
       Task { @MainActor in await self.start(id, pid, pick, r, group: group) }
       return
@@ -699,19 +722,7 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notice(tr("窗口已移动或不可用，请重新框选。"))
         return
       }
-      let filter = SCContentFilter(desktopIndependentWindow: window)
-      let config = SCStreamConfiguration()
-      let scale = min(
-        CGFloat(filter.pointPixelScale), 2880 / max(window.frame.width, window.frame.height))
-      config.width = max(2, Int(window.frame.width * scale))
-      config.height = max(2, Int(window.frame.height * scale))
-      config.ignoreShadowsSingleWindow = true
-      config.showsCursor = false
-      config.capturesAudio = false
-      config.preservesAspectRatio = false
-      config.scalesToFit = true
-      config.queueDepth = 3
-      config.minimumFrameInterval = CMTime(value: 1, timescale: 12)
+      guard !app.isTerminated, CGPreflightScreenCaptureAccess() else { return }
       let f =
         (NSScreen.screens.first { $0.frame.contains(CGPoint(x: r.midX, y: r.midY)) } ?? NSScreen
         .main!).visibleFrame
@@ -727,27 +738,14 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
       }?.sourceID ?? UUID()
       card.windowID = id
       card.region = rect
+      card.aspect = window.frame.width / window.frame.height
       layoutChanged()
       card.group = library.groups.first { $0.id == group }?.id
       card.customTitle = app.localizedName ?? tr("窗口")
       add(card)
       library.selected.insert(ObjectIdentifier(card))
-      let out = Frames(rect)
-      card.output = out
-      out.receive = { [weak card] frame in card?.accept(frame) }
-      out.state = { [weak card] state in card?.interrupt(state) }
-      let stream = SCStream(filter: filter, configuration: config, delegate: out)
-      card.stream = stream
       library.changed()
-      do {
-        try stream.addStreamOutput(
-          out, type: .screen, sampleHandlerQueue: DispatchQueue(label: "portal.frames"))
-        try await stream.startCapture()
-        if card.closed { try? await stream.stopCapture() }
-      } catch {
-        card.close()
-        throw error
-      }
+      applyLayout()
     } catch { notice(tr("无法启动镜像。") + error.localizedDescription) }
   }
 }
@@ -892,13 +890,13 @@ if CommandLine.arguments.contains("--test") {
   card.act(card.buttons[1])
   card.accept(white)
   card.interrupt(.suspended)
-  precondition(!card.buttons[1].isEnabled && card.pending == nil)
+  precondition(card.watcher != nil && card.pending == nil)
   card.accept(black)
-  precondition(card.buttons[1].isEnabled && card.watcher == nil)
+  precondition(card.buttons[1].isEnabled && card.watcher != nil)
   card.interrupt(.stopped)
   card.interrupt(.stopped)
   card.accept(white)
-  precondition(card.alertCount == 3 && card.last === black)
+  precondition(card.alertCount == 2 && card.last === black)
   card.close()
   precondition(card.last == nil)
   print(

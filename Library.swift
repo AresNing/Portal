@@ -626,6 +626,13 @@ struct Manager: View {
           Spacer()
         }.contentShape(Rectangle())
       }.contextMenu {
+        if c.sourceID != nil {
+          Button(tr("重新关联")) {
+            model.owner.relinking = c
+            model.owner.selectRegion()
+            if model.owner.overlay == nil { model.owner.relinking = nil }
+          }
+        }
         Button(tr("重命名")) {
           if let s = model.prompt(tr("镜像名称"), c.title) {
             c.customTitle = s
