@@ -18,3 +18,7 @@ bash Tests/perf.sh 10 1 560 dockwatch moving 10
 测试等待所有首帧并设置状态，预热 900 ms。每行 sec 为 ps 两次采样间隔。cpu、wsCPU 为测试进程及整个 WindowServer 的累计 CPU 秒差除以实测墙钟秒数乘 100，100% 等于一个逻辑核心。rss、wsRSS 为末次驻留集 MiB，不能相加当作物理占用，也不覆盖全部共享显存。deviceGPU 为 ioreg AGXAccelerator Device Utilization % 约每 0.2 秒采样的均值，包含桌面、合成源和其他应用。空载保留来源及测试进程。系统级数据需结合空载漂移解读。
 
 fps 和 minFPS 是各路主线程收到裁剪帧的平均与最小速率，按 Swift 实际观察时长计算，不代表显示器刷新率。still 在首帧后可无更新。alertsMs 为每张卡从发出切色指令，经 Python 转发、来源重绘、捕获、350 ms 持续变化定时，到观察到提醒计数为 1、窗口可见且未收纳的毫秒数。约每 5 ms 检查一次，包含主线程调度，不测声音或屏幕实际呈现。-1 表示 3 秒内未观察到。一次切色触发的多张卡相关，不能当作独立重复实验。监控前误报、缺失首帧、提醒超时、真实流未成功停止均会导致脚本失败。
+
+## 阶段 0
+
+原参数继续使用旧口径。新增独立入口 `bash Tests/perf.sh phase0 check` 可在 Linux 运行，无需录屏、Swift 或窗口系统。执行计划、历史导入、原生单例、采样边界和未测范围见[阶段 0 基准说明](../docs/MULTI_MIRROR_BASELINE.md)。

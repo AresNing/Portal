@@ -1,6 +1,10 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/.."
+if [[ ${1:-} == phase0 ]]; then
+  shift
+  exec python3 -B Tests/phase0.py "$@"
+fi
 dir=.swift-cache/perf
 app=$dir/PortalTest.app
 mkdir -p "$app/Contents/MacOS"
