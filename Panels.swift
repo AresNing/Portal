@@ -349,7 +349,12 @@ extension Card {
   var title: String { customTitle.isEmpty ? source.localizedName ?? tr("镜像") : customTitle }
   var stateText: String {
     if stopped { return tr("来源已断开") }
-    if paused { return tr("来源暂停") }
+    if masked || paused || (recovering && waitStage == 2) { return tr("来源暂停") }
+    if recovering {
+      if waitStage == 1 { return tr("正在连接") }
+      let age = Int(max(0, ProcessInfo.processInfo.systemUptime - frameTime))
+      return last == nil ? tr("正在连接") : "◷ " + (age < 1 ? "" : "\(age)s")
+    }
     if frozen { return tr("已冻结") }
     if watcher != nil { return tr("监控中") }
     if notification { return tr("画面已变化") }
@@ -465,9 +470,9 @@ extension Card {
       b.contentTintColor = i == 1 && watcher != nil ? .controlAccentColor : .labelColor
     }
     let name =
-      paused
+      masked || paused || (recovering && waitStage == 2)
       ? "exclamationmark.triangle.fill"
-      : frozen ? "pause.fill" : watcher != nil ? "eye.fill" : notification ? "bell.fill" : ""
+      : recovering ? (waitStage == 0 ? "clock" : "arrow.clockwise") : frozen ? "pause.fill" : watcher != nil ? "eye.fill" : notification ? "bell.fill" : ""
     badge.isHidden = docked || name.isEmpty
     badge.frame = CGRect(x: size.width - 43, y: size.height - 39, width: 28, height: 24)
     badge.image = NSImage(systemSymbolName: name, accessibilityDescription: stateText)
@@ -522,7 +527,7 @@ struct GlassPreview: View {
                   Text(card.stateText).font(.caption)
                 } else if card.frozen, let held = card.image.image {
                   Image(nsImage: held).resizable().scaledToFit()
-                } else if let frame = card.last {
+                } else if !card.masked, let frame = card.last {
                   Image(decorative: frame, scale: 1).resizable().scaledToFit()
                 } else { ProgressView().controlSize(.small) }
               }.frame(maxWidth: .infinity, maxHeight: .infinity)

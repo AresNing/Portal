@@ -38,6 +38,12 @@ func button(_ title: String, _ target: AnyObject, _ action: Selector) -> NSButto
 }
 final class Overlay: NSWindow { override var canBecomeKey: Bool { true } }
 final class Frames: NSObject, SCStreamOutput, SCStreamDelegate {
+  private let lock = NSLock()
+  private var running = true
+  var enabled: Bool {
+    get { lock.withLock { running } }
+    set { lock.withLock { running = newValue } }
+  }
   let rect: CGRect
   let renderer = CIContext(options: [.cacheIntermediates: false])
   var receive: ((CGImage) -> Void)?
@@ -64,6 +70,7 @@ final class Frames: NSObject, SCStreamOutput, SCStreamDelegate {
     render(CIImage(cvPixelBuffer: pb))
   }
   func render(_ im: CIImage) {
+    guard enabled else { return }
     let crop = cropBox(rect, width: im.extent.width, height: im.extent.height).intersection(
       im.extent)
     if let image = renderer.createCGImage(im, from: crop) {
@@ -139,7 +146,14 @@ final class Card: NSObject {
   var onShelf = false
   private var dockOrigin: CGPoint?
   var previous = CGRect.zero
+  var cached = false, recovering = false
+  var waitStage = 0, recoveryID = 0
+  var frameTime: TimeInterval = 0
+  var cacheBytes: Int { last.map { $0.bytesPerRow * $0.height } ?? 0 }
   var last: CGImage?
+  #if CAPTURE_E2E
+    var countFrame: (() -> Void)?
+  #endif
   var stream: SCStream?
   #if CAPTURE_E2E
     var didStopCapture = false
@@ -208,6 +222,7 @@ final class Card: NSObject {
     switch b.tag {
     case 0:
       frozen.toggle()
+      owner?.layoutChanged()
       b.title = frozen ? tr("恢复") : tr("冻结")
       watcher = nil
       buttons[1].title = tr("监控")
@@ -292,6 +307,7 @@ final class Card: NSObject {
     NSSound.beep()
   }
   func show(_ frame: CGImage) {
+    guard !masked else { return }
     image.image = NSImage(cgImage: frame, size: .zero)
   }
   func interrupt(_ state: SCFrameStatus) {
@@ -315,7 +331,14 @@ final class Card: NSObject {
   func accept(_ frame: CGImage) {
     guard !closed, !stopped, !masked, !frozen || sourceID == nil else { return }
     let first = last == nil
-    if first || paused {
+    #if CAPTURE_E2E
+    countFrame?()
+    #endif
+    frameTime = ProcessInfo.processInfo.systemUptime
+    cached = false
+    if first || paused || recovering {
+      recovering = false
+      waitStage = 0
       paused = false
       defer { layoutMirror() }
       buttons[0].isEnabled = true
@@ -324,7 +347,7 @@ final class Card: NSObject {
         frozen ? tr("Ⅱ   已冻结 · 监控已取消") : "◉   " + (source.localizedName ?? tr("实时")) + tr("    ·    拖动顶部移动")
     }
     last = frame
-    if !frozen && !docked && w.isVisible {
+    if !frozen && !docked && wantsDisplay && w.isVisible {
       show(frame)
       if first && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
         let lift = CABasicAnimation(keyPath: "transform.scale")
@@ -677,6 +700,9 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     overlay?.orderOut(nil)
     overlay = nil
+    for c in cards where restoreWindows.contains(c.w) && !c.docked && !c.frozen {
+      if let frame = c.last { c.show(frame) }
+    }
     restoreWindows.forEach { $0.orderFrontRegardless() }
     restoreWindows = []
     if r == nil {

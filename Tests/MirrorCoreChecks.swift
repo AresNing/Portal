@@ -31,6 +31,18 @@ import Foundation
     precondition(check.fits(CGSize(width: 560, height: 280)))
     precondition(!check.fits(CGSize(width: 80, height: 40)) && !check.fits(CGSize(width: 640, height: 640)))
     print("PASS 2 watch cancellation, restart, remapping")
+    var grace = Grace()
+    for ms in [0,250,500,999] {
+      grace.leave(at: 0)
+      grace.leave(at: 0.8)
+      precondition(!grace.expired(at: Double(ms)/1000) && grace.expired(at: 1))
+      grace.resume()
+      precondition(!grace.expired(at: 2))
+    }
+    precondition(CachePolicy.limit(age: 59, pressure: false) == 1280)
+    precondition(CachePolicy.limit(age: 60, pressure: false) == 640)
+    precondition(!CachePolicy.fits(33 << 20, used: CachePolicy.soft))
+    print("PASS 3 grace, cancellation, cache")
     print("PASS 1 layout, revision, page delta, hidden watch")
   }
 }

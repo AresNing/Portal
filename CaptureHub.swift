@@ -8,6 +8,7 @@ final class CaptureHub: NSObject {
     let id = UUID()
     let source: UUID
     var generation = 0
+    var grace = Grace()
     var stream: SCStream?
     var output: Frames?
     var stopping = false
@@ -19,6 +20,9 @@ final class CaptureHub: NSObject {
   }
 
   unowned let owner: Portal
+  private var reserved = 0
+  private let cacheQueue = DispatchQueue(label: "portal.cache", qos: .utility)
+  private var previous = Set<UUID>()
   private var sessions = [UUID: Session]()
   private var suspended = false
   private var denied = false
@@ -103,10 +107,29 @@ final class CaptureHub: NSObject {
         desired[id, default: [:]][id] = sub
       }
     }
+    let active = suspended || denied ? Set<UUID>() : Set(owner.demands.active.keys)
+    for c in owner.cards where c.sourceID != nil {
+      if previous.contains(c.mirrorID) && !active.contains(c.mirrorID) {
+        c.recoveryID += 1
+        c.recovering = false
+        if !c.stopped && !c.frozen && !c.masked { store(c) }
+        c.output = nil
+        c.stream = nil
+      } else if !previous.contains(c.mirrorID) && active.contains(c.mirrorID) {
+        c.recoveryID += 1
+        recover(c)
+      }
+    }
+    previous = active
     for s in Array(sessions.values) {
       if desired[s.key]?.values.first?.demand.source != s.source {
+        let ordinary = owner.cards.contains { c in
+          c.mirrorID == s.key && !c.closed && !c.frozen && !c.masked && !c.stopped && c.sourceID == s.source
+        }
         s.consumers = [:]
-        stop(s)
+        s.output?.enabled = false
+        if ordinary && !s.starting && s.stream != nil && !s.stopping { sleep(s) }
+        else { stop(s) }
       }
     }
     for (key, subs) in desired {
@@ -114,7 +137,10 @@ final class CaptureHub: NSObject {
       let s = sessions[key] ?? Session(key, source)
       guard !s.stopping && s.source == source else { continue }
       sessions[key] = s
+      if s.grace.expired(at: now) { stop(s); continue }
+      s.grace.resume()
       s.consumers = subs
+      s.output?.enabled = true
       if s.stream == nil && !s.starting && s.retry == nil { begin(s) }
     }
   }
@@ -161,6 +187,7 @@ final class CaptureHub: NSObject {
         c.stream = stream
         out.receive = { [weak self, weak s] image in
           guard let self, let s, self.valid(s, g), !app.isTerminated else { return }
+          guard self.members(s).contains(where: { $0 === c }) else { return }
           s.starting = false
           s.retries = 0
           c.accept(image)
@@ -318,5 +345,88 @@ extension CaptureHub {
       }
       owner.applyLayout()
     } catch { owner.notice(tr("窗口已移动或不可用，请重新框选。")) }
+  }
+}
+
+extension CaptureHub {
+  private func cached() -> [Card] {
+    owner.cards.filter { $0.cached && !$0.frozen && !$0.closed }.sorted { $0.frameTime < $1.frameTime }
+  }
+
+  private func trim(_ severe: Bool = false) {
+    let entries = cached()
+    var used = entries.reduce(0) { $0 + $1.cacheBytes }
+    for card in entries where severe || used > CachePolicy.soft {
+      used -= card.cacheBytes
+      card.last = nil
+      card.cached = false
+    }
+  }
+
+  private func store(_ c: Card, small: Bool = false) {
+    guard let frame = c.last, !c.frozen, !c.masked else { return }
+    let binding = c.bindingRevision
+    c.image.image = nil
+    c.last = nil
+    c.cached = false
+    let limit = CachePolicy.limit(age: now - c.frameTime, pressure: small)
+    let scale = min(1, Double(limit) / Double(max(frame.width, frame.height)))
+    let w = max(1, Int(Double(frame.width) * scale)), h = max(1, Int(Double(frame.height) * scale))
+    let stride = ((w * 4 + 63) / 64) * 64
+    let cost = stride * h
+    let used = cached().reduce(reserved) { $0 + $1.cacheBytes }
+    guard CachePolicy.fits(cost, used: used) else { return }
+    reserved += cost
+    let epoch = self.epoch
+    let serial = c.frameTime
+    cacheQueue.async { [weak self, weak c] in
+      let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: stride,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      ctx?.draw(frame, in: CGRect(x: 0, y: 0, width: w, height: h))
+      let copy = ctx?.makeImage()
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.reserved -= cost
+        guard let c, let copy, !c.closed, !c.frozen, !c.masked, !c.stopped,
+          epoch == self.epoch, c.bindingRevision == binding, c.frameTime == serial,
+          self.owner.demands.active[c.mirrorID] == nil else { return }
+        c.last = copy
+        c.cached = true
+        self.trim()
+        if limit == 1280 && max(w, h) > 640 {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self, weak c] in
+            guard let c, c.cached, c.frameTime == serial else { return }
+            self?.store(c, small: true)
+          }
+        }
+      }
+    }
+  }
+
+  private func sleep(_ s: Session) {
+    guard s.grace.deadline == nil else { return }
+    s.grace.leave(at: now)
+    let due = s.grace.deadline
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak s] in
+      guard let self, let s, s.grace.deadline == due, s.consumers.isEmpty else { return }
+      self.stop(s)
+    }
+  }
+
+  private func recover(_ c: Card) {
+    c.cached = false
+    c.recovering = true
+    c.waitStage = 0
+    c.buttons[1].isEnabled = false
+    if c.last == nil { c.image.image = c.source.icon }
+    c.layoutMirror()
+    let id = c.recoveryID
+    for (delay, stage) in [(0.15, 1), (1.5, 2)] {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak c] in
+        guard let c, c.recovering, c.recoveryID == id, !c.closed else { return }
+        c.waitStage = stage
+        c.layoutMirror()
+      }
+    }
   }
 }

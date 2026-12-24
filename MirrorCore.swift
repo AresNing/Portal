@@ -69,3 +69,22 @@ struct Watch {
     return changed * 100 >= sample.count * 9
   }
 }
+
+struct Grace {
+  private(set) var deadline: TimeInterval?
+  mutating func leave(at now: TimeInterval) {
+    if deadline == nil { deadline = now + 1 }
+  }
+  mutating func resume() { deadline = nil }
+  func expired(at now: TimeInterval) -> Bool { deadline.map { $0 <= now } ?? false }
+}
+
+enum CachePolicy {
+  static let soft = 64 << 20, hard = 96 << 20
+  static func limit(age: TimeInterval, pressure: Bool) -> Int {
+    pressure || age >= 60 ? 640 : 1280
+  }
+  static func fits(_ cost: Int, used: Int) -> Bool {
+    cost >= 0 && used >= 0 && cost <= hard - used
+  }
+}

@@ -59,7 +59,8 @@ private func report(_ s: String) { print(s); fflush(stdout) }
       await app.start(source.windowID,pid,rect,screenRect(rect,top:screen.frame.maxY),group:nil)
     }
     guard let c = app.cards.first(where:{ card in !old.contains(where:{$0 === card}) }) else { exit(5) }
-    c.output!.receive = { [weak c] img in frames[i] += 1; c?.accept(img) }
+    c.countFrame = { frames[i] += 1 }
+    if replay { c.output!.receive = { [weak c] img in c?.accept(img) } }
     let f = screen.visibleFrame
     c.w.setFrameOrigin(CGPoint(x:f.minX+CGFloat(i%5)*(f.width-240)/4,
       y:f.minY+CGFloat(i/5)*(f.height-120)/3))
