@@ -12,6 +12,6 @@ if [[ ! -x $dir/bench || ! -x $app/Contents/MacOS/PortalTest ]] || find *.swift 
   cp Tests/Fixture.plist "$app/Contents/Info.plist"
   swiftc -O Tests/PerfSource.swift -o "$app/Contents/MacOS/PortalTest"
   codesign -f -s - "$app"
-  swiftc -module-cache-path "$PWD/.swift-cache" -swift-version 5 -target arm64-apple-macosx14.0 -O -D CAPTURE_E2E main.swift Panels.swift Library.swift Preferences.swift Localization.swift Tests/Perf.swift -o "$dir/bench"
+  swiftc -module-cache-path "$PWD/.swift-cache" -swift-version 5 -target arm64-apple-macosx14.0 -O -D CAPTURE_E2E main.swift MirrorCore.swift Panels.swift Library.swift Preferences.swift Localization.swift Tests/Perf.swift -o "$dir/bench"
 fi
 exec python3 Tests/perf.py "$@"

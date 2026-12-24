@@ -246,6 +246,8 @@ final class Library: ObservableObject {
   func hide(_ c: Card) {
     save()
     c.setHover(false)
+    c.wantsDisplay = false
+    owner.layoutChanged()
     c.w.orderOut(nil)
     if rail?.isVisible == true {
       if scope == nil {
@@ -265,6 +267,8 @@ final class Library: ObservableObject {
     }
     let area = c.w.screen?.visibleFrame ?? visibleArea()
     c.setHover(false)
+    c.wantsDisplay = false
+    owner.layoutChanged()
     c.w.orderOut(nil)
     app.activate(options: [])
     let origin = returnOrigin ?? CGPoint(x: area.maxX - 148, y: area.minY + 32)
@@ -333,6 +337,8 @@ final class Library: ObservableObject {
     for c in cards {
       c.onShelf = false
       c.setHover(false)
+      c.wantsDisplay = false
+      owner.layoutChanged()
       c.w.orderOut(nil)
     }
     if !folded {

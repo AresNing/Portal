@@ -107,6 +107,13 @@ func snapped(_ frame: CGRect, in area: CGRect) -> CGRect {
   return result
 }
 final class Card: NSObject {
+  let mirrorID = UUID()
+  var sourceID: UUID?
+  var bindingRevision = 1
+  var region = CGRect.zero
+  var windowID: UInt32 = 0
+  var previewing = false
+  var wantsDisplay = true
   let w: FloatingPanel
   let canvas = Canvas(), badge = NSImageView()
   var expanded = false, moving = false, notification = false
@@ -128,6 +135,7 @@ final class Card: NSObject {
   var alertCount = 0
   var watcher: Watch? {
     didSet {
+      owner?.layoutChanged()
       pending?.invalidate()
       pending = nil
     }
@@ -246,6 +254,7 @@ final class Card: NSObject {
     for card in owner?.library.dockStack ?? [] { card.reveal() }
   }
   func dock() {
+    owner?.layoutChanged()
     setHover(false)
     let area = w.screen?.visibleFrame ?? visibleArea()
     if docked {
@@ -277,6 +286,8 @@ final class Card: NSObject {
   }
   func alert(_ text: String) {
     alertCount += 1
+    wantsDisplay = true
+    owner?.layoutChanged()
     notification = true
     defer { layoutMirror() }
     if docked { dock() }
@@ -340,6 +351,7 @@ final class Card: NSObject {
   func close() {
     guard !closed else { return }
     closed = true
+    owner?.layoutChanged()
     sampleTimer?.invalidate()
     watcher = nil
     output?.state = nil
@@ -381,6 +393,24 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
   static let orbitIcon = orbitMenuIcon()
   var item: NSStatusItem!
   var cards = [Card]()
+  var demands = DemandBook()
+  var layoutPending = false
+  func layoutChanged() {
+    guard !layoutPending else { return }
+    layoutPending = true
+    DispatchQueue.main.async { [weak self] in self?.applyLayout() }
+  }
+  func applyLayout() {
+    layoutPending = false
+    var snapshot = [UUID: MirrorDemand]()
+    for c in cards where !c.closed && !c.frozen && !c.stopped {
+      guard let source = c.sourceID else { continue }
+      snapshot[c.mirrorID] = MirrorDemand(source: source, binding: c.bindingRevision,
+        visible: c.wantsDisplay && !c.docked, watch: c.watcher != nil, preview: c.previewing)
+    }
+    let next = demands.version + 1
+    _ = demands.apply(snapshot, version: next)
+  }
   var overlay: Overlay?
   var escape: Any?
   var shortcuts = PortalShortcut.load()
@@ -692,6 +722,12 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
         y: min(f.maxY - height, max(f.minY, r.midY - height / 2 - 18)), width: width, height: height
       )
       let card = Card(frame: target, source: app)
+      card.sourceID = cards.first {
+        $0.windowID == id && !$0.stopped && !$0.source.isTerminated && $0.source.isEqual(app)
+      }?.sourceID ?? UUID()
+      card.windowID = id
+      card.region = rect
+      layoutChanged()
       card.group = library.groups.first { $0.id == group }?.id
       card.customTitle = app.localizedName ?? tr("窗口")
       add(card)

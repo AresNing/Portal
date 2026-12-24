@@ -473,6 +473,8 @@ extension Card {
     badge.image = NSImage(systemSymbolName: name, accessibilityDescription: stateText)
   }
   func reveal() {
+    wantsDisplay = true
+    owner?.layoutChanged()
     guard !closed else { return }
     if docked { dock() }
     if !frozen, let last { show(last) }
