@@ -228,6 +228,7 @@ final class Card: NSObject {
       buttons[1].title = tr("监控")
       buttons[1].isEnabled = !frozen
       if !frozen, let frame = last { show(frame) }
+      if !frozen { owner?.hub.promote(self) }
       status.stringValue = frozen ? tr("Ⅱ   已冻结 · 监控已取消") : tr("◉   实时")
     case 1:
       if watcher != nil {
@@ -298,7 +299,7 @@ final class Card: NSObject {
     if let last, !frozen { show(last) }
     alertCount += 1
     wantsDisplay = true
-    owner?.layoutChanged()
+    owner?.hub.promote(self)
     notification = true
     defer { layoutMirror() }
     if docked { dock() }
@@ -736,8 +737,7 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @MainActor func start(_ id: UInt32, _ pid: Int32, _ pick: CGRect, _ r: CGRect, group: UUID?) async
   {
     do {
-      let content = try await SCShareableContent.excludingDesktopWindows(
-        true, onScreenWindowsOnly: true)
+      let content = try await hub.catalog()
       guard
         let window = content.windows.first(where: {
           $0.windowID == id && $0.owningApplication?.processID == pid

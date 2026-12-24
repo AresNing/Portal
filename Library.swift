@@ -355,7 +355,7 @@ final class Library: ObservableObject {
         }
         c.w.setFrame(fitted(pos, in: screen?.visibleFrame ?? area), display: true)
         c.layoutMirror()
-        c.reveal()
+        c.reveal(direct: false)
       }
     }
     rail?.orderFrontRegardless()

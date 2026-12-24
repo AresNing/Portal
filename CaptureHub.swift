@@ -20,6 +20,11 @@ final class CaptureHub: NSObject {
   }
 
   unowned let owner: Portal
+  private var queue = StartupQueue()
+  private var urgent = Set<UUID>()
+  private var directory: Task<SCShareableContent, Error>?
+  private var hover = HoverIntent()
+  private var previews = Set<UUID>()
   private var reserved = 0
   private let cacheQueue = DispatchQueue(label: "portal.cache", qos: .utility)
   private var previous = Set<UUID>()
@@ -132,7 +137,10 @@ final class CaptureHub: NSObject {
         else { stop(s) }
       }
     }
-    for (key, subs) in desired {
+    var scheduled = Set<UUID>()
+    for card in owner.cards {
+      let key = card.mirrorID
+      guard let subs = desired[key], scheduled.insert(key).inserted else { continue }
       guard let source = subs.values.first?.demand.source else { continue }
       let s = sessions[key] ?? Session(key, source)
       guard !s.stopping && s.source == source else { continue }
@@ -141,12 +149,48 @@ final class CaptureHub: NSObject {
       s.grace.resume()
       s.consumers = subs
       s.output?.enabled = true
-      if s.stream == nil && !s.starting && s.retry == nil { begin(s) }
+      if s.stream == nil && !s.starting && s.retry == nil {
+        let previewOnly = subs.values.allSatisfy { !$0.demand.visible && !$0.demand.watch }
+        queue.request(key, !urgent.isDisjoint(with: subs.keys) ? .direct : previewOnly ? .preview : .normal)
+      }
     }
+    urgent = urgent.intersection(active).subtracting(sessions.values.filter { $0.stream != nil }.flatMap { $0.consumers.keys })
+    drain()
   }
 
   private func valid(_ s: Session, _ generation: Int) -> Bool {
     sessions[s.key] === s && !s.stopping && s.generation == generation && !denied && !suspended
+  }
+
+  func promote(_ c: Card) {
+    urgent.insert(c.mirrorID)
+    owner.layoutChanged()
+  }
+
+  func preview(_ cards: [Card], at time: TimeInterval, dragging: Bool) {
+    let ids = hover.update(cards.map { $0.mirrorID }, at: time, dragging: dragging)
+    guard ids != previews else { return }
+    previews = ids
+    for c in owner.cards { c.previewing = ids.contains(c.mirrorID) }
+    owner.layoutChanged()
+  }
+
+  @MainActor func catalog() async throws -> SCShareableContent {
+    if let directory { return try await directory.value }
+    let task = Task { try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) }
+    directory = task
+    defer { directory = nil }
+    return try await task.value
+  }
+
+  private func drain() {
+    while let id = queue.take() {
+      guard let s = sessions[id], !s.stopping, !members(s).isEmpty else {
+        queue.finish(id)
+        continue
+      }
+      begin(s)
+    }
   }
 
   private func begin(_ s: Session) {
@@ -155,9 +199,13 @@ final class CaptureHub: NSObject {
     s.generation += 1
     let g = s.generation
     let app = c.source, window = c.windowID
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak s] in
+      guard let self, let s, s.starting, self.valid(s, g) else { return }
+      self.failure(s, g)
+    }
     Task { @MainActor in
       do {
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+        let content = try await self.catalog()
         guard self.valid(s, g) else { return }
         guard !app.isTerminated, NSRunningApplication(processIdentifier: app.processIdentifier)?.isEqual(app) == true,
           let target = content.windows.first(where: {
@@ -188,7 +236,11 @@ final class CaptureHub: NSObject {
         out.receive = { [weak self, weak s] image in
           guard let self, let s, self.valid(s, g), !app.isTerminated else { return }
           guard self.members(s).contains(where: { $0 === c }) else { return }
-          s.starting = false
+          if s.starting {
+            s.starting = false
+            self.queue.finish(s.key)
+            self.drain()
+          }
           s.retries = 0
           c.accept(image)
         }
@@ -220,6 +272,7 @@ final class CaptureHub: NSObject {
 
   private func stop(_ s: Session, retry: Bool = false) {
     guard !s.stopping, sessions[s.key] === s else { return }
+    queue.cancel(s.key)
     s.stopping = true
     s.generation += 1
     s.retry?.cancel()
@@ -235,6 +288,8 @@ final class CaptureHub: NSObject {
           self.members(s).forEach { $0.interrupt(.suspended) }
           return
         }
+        self.queue.finish(s.key)
+        defer { self.drain() }
         s.stream = nil
         s.output = nil
         s.starting = false

@@ -88,3 +88,43 @@ enum CachePolicy {
     cost >= 0 && used >= 0 && cost <= hard - used
   }
 }
+
+struct StartupQueue {
+  enum Priority: Int { case direct, normal, preview }
+  private var waiting = [UUID]()
+  private var priorities = [UUID: Priority]()
+  private(set) var running = [UUID: Priority]()
+  mutating func request(_ id: UUID, _ priority: Priority) {
+    guard running[id] == nil else { return }
+    if priorities[id] == nil { waiting.append(id) }
+    priorities[id] = priority
+  }
+  mutating func cancel(_ id: UUID) {
+    waiting.removeAll { $0 == id }
+    priorities[id] = nil
+  }
+  mutating func finish(_ id: UUID) { running[id] = nil }
+  mutating func take() -> UUID? {
+    guard running.count < 4 else { return nil }
+    for priority in [Priority.direct, .normal, .preview] {
+      if priority != .direct && running.values.filter({ $0 != .direct }).count >= 3 { continue }
+      if priority == .preview && running.values.contains(.preview) { continue }
+      guard let i = waiting.firstIndex(where: { priorities[$0] == priority }) else { continue }
+      let id = waiting.remove(at: i)
+      running[id] = priority
+      priorities[id] = nil
+      return id
+    }
+    return nil
+  }
+}
+
+struct HoverIntent {
+  private var targets = [UUID]()
+  private var since: TimeInterval = 0
+  mutating func update(_ ids: [UUID], at now: TimeInterval, dragging: Bool) -> Set<UUID> {
+    let next = dragging ? [] : Array(ids.prefix(3))
+    if targets != next { targets = next; since = now }
+    return now - since >= 0.25 ? Set(targets) : []
+  }
+}

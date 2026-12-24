@@ -43,6 +43,18 @@ import Foundation
     precondition(CachePolicy.limit(age: 60, pressure: false) == 640)
     precondition(!CachePolicy.fits(33 << 20, used: CachePolicy.soft))
     print("PASS 3 grace, cancellation, cache")
+    var queue = StartupQueue()
+    for id in ids { queue.request(id, .normal) }
+    for _ in 0..<3 { precondition(queue.take() != nil) }
+    precondition(queue.take() == nil)
+    queue.request(ids[19], .direct)
+    precondition(queue.take() == ids[19] && queue.running.count == 4)
+    var hover = HoverIntent()
+    precondition(hover.update(ids, at: 0, dragging: false).isEmpty)
+    precondition(hover.update(ids, at: 0.1, dragging: false).isEmpty)
+    precondition(hover.update(ids, at: 0.25, dragging: false).count == 3)
+    precondition(hover.update(ids, at: 0.26, dragging: true).isEmpty)
+    print("PASS 4 reserved slot, promotion, hover")
     print("PASS 1 layout, revision, page delta, hidden watch")
   }
 }

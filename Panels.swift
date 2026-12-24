@@ -477,7 +477,8 @@ extension Card {
     badge.frame = CGRect(x: size.width - 43, y: size.height - 39, width: 28, height: 24)
     badge.image = NSImage(systemSymbolName: name, accessibilityDescription: stateText)
   }
-  func reveal() {
+  func reveal(direct: Bool = true) {
+    if direct { owner?.hub.promote(self) }
     wantsDisplay = true
     owner?.layoutChanged()
     guard !closed else { return }
@@ -591,6 +592,7 @@ final class Capsule {
   var dismissed = false
   var preview: FloatingPanel?
   weak var previewSource: FloatingPanel?
+  var previewCards = [Card]()
   init(_ owner: Portal) {
     self.owner = owner
     panel.onCapsuleMove = { [weak self] frame in
@@ -641,10 +643,16 @@ final class Capsule {
     preview?.close()
     preview = nil
     previewSource = nil
+    previewCards = []
   }
   func tick(_ point: CGPoint, _ now: TimeInterval) {
     guard let owner else { return }
+    defer {
+      let cards = open ? PreviewContent.recent(owner.library).cards : previewCards
+      owner.hub.preview(cards, at: now, dragging: panel.trackingCapsule || previewSource?.trackingCapsule == true)
+    }
     guard !panel.trackingCapsule else { return }
+    if let preview, preview.frame.contains(point) { return }
     let inside = panel.isVisible && panel.frame.contains(point)
     if !inside { dismissed = false }
     if inside == open || dismissed {
@@ -673,6 +681,7 @@ final class Capsule {
     p.ignoresMouseEvents = true
     source.attachedPreview = p
     source.positionPreview()
+    previewCards = Array(content.cards.prefix(3))
     previewSource = source
     preview = p
     p.orderFrontRegardless()
