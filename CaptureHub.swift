@@ -1,24 +1,28 @@
+import Foundation
+#if os(macOS)
 import AppKit
 import ScreenCaptureKit
+#endif
 
 // All ownership transitions run on the main queue. Async completions must still own their slot.
 final class CaptureHub: NSObject {
   private final class Session {
-    let router = FrameRouter()
+    var router = FrameRouter()
     var lanes = [UUID: FrameLane]()
     var config: SCStreamConfiguration?
     var updating = false
     var lowerAt: TimeInterval?
+    var running = false
     var rate = 12
     var lastActive = Set<UUID>()
     let key: UUID
-    let id = UUID()
     let source: UUID
     var generation = 0
     var grace = Grace()
     var stream: SCStream?
     var output: Frames?
     var stopping = false
+    var stopFailed = false
     var starting = false
     var retries = 0
     var retry: DispatchWorkItem?
@@ -27,8 +31,32 @@ final class CaptureHub: NSObject {
   }
 
   unowned let owner: Portal
+  #if os(macOS)
+  private var pressure: DispatchSourceMemoryPressure?
+  #endif
+  private var memory = Load.normal
+  private var load = LoadControl()
+  private var lastTick: TimeInterval?
+  private var delayUntil: TimeInterval = 0
+  var previewsEnabled: Bool { load.level != .severe }
+  #if CAPTURE_E2E
+  var sessionCount: Int { sessions.count }
+  var subscriptionCount: Int { sessions.values.reduce(0) { $0 + $1.consumers.count } }
+  #endif
   private var queue = StartupQueue()
   private var urgent = Set<UUID>()
+  private var pageEpoch = 0
+  private var pageChanging = false
+  func pageChanged() {
+    pageEpoch += 1
+    let ticket = pageEpoch
+    pageChanging = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+      guard let self, self.pageEpoch == ticket else { return }
+      self.pageChanging = false
+      self.drain()
+    }
+  }
   private var directory: Task<SCShareableContent, Error>?
   private var hover = HoverIntent()
   private var previews = Set<UUID>()
@@ -37,13 +65,27 @@ final class CaptureHub: NSObject {
   private var previous = Set<UUID>()
   private var sessions = [UUID: Session]()
   private var suspended = false
+  #if os(macOS)
+  private var barriers = Set<String>()
+  private weak var confirmation: NSAlert?
+  #endif
   private var denied = false
   private var checked: TimeInterval = 0
   private var epoch = 0
   init(_ owner: Portal) { self.owner = owner }
   private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
+  #if os(macOS)
   func observe() {
+    let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal,.warning,.critical], queue: .main)
+    pressure = source
+    source.setEventHandler { [weak self] in
+      guard let self, let event = self.pressure?.data else { return }
+      self.memory = event.contains(.critical) ? .severe : event.contains(.warning) ? .busy : .normal
+      if self.memory == .severe { self.trim(true) }
+      if self.memory == .busy { self.cached().forEach { self.store($0, small: true) } }
+    }
+    source.resume()
     let center = NSWorkspace.shared.notificationCenter
     for event in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
       center.addObserver(self, selector: #selector(sleepNow), name: event, object: nil)
@@ -62,15 +104,32 @@ final class CaptureHub: NSObject {
     for c in owner.cards where c.sourceID != nil && c.source.isTerminated { invalidate(c) }
   }
   @objc private func sleepNow(_ note: Notification) {
+    let name = note.name.rawValue
+    barriers.insert(name == "com.apple.screenIsLocked" ? "lock" :
+      note.name == NSWorkspace.willSleepNotification ? "sleep" : "session")
     suspended = true
     mask()
   }
   @objc private func wake(_ note: Notification) {
+    barriers.remove(note.name.rawValue == "com.apple.screenIsUnlocked" ? "lock" :
+      note.name == NSWorkspace.didWakeNotification ? "sleep" : "session")
+    guard barriers.isEmpty else { return }
     suspended = false
     checked = 0
     checkAccess()
     if !denied { restore() }
   }
+  func tick(_ time: TimeInterval) {
+    guard !suspended, !sessions.isEmpty || load.level != .normal else { lastTick = nil; return }
+    if let lastTick, time - lastTick > 0.09 { delayUntil = time + 0.5 }
+    lastTick = time
+    let thermal = ProcessInfo.processInfo.thermalState
+    let sample: Load = memory == .severe || thermal == .critical ? .severe :
+      memory == .busy || thermal == .serious || time < delayUntil ? .busy : .normal
+    if load.update(sample, at: time) { owner.layoutChanged() }
+  }
+
+  #endif
   func checkAccess() {
     guard now - checked >= 1, owner.cards.contains(where: { $0.sourceID != nil }) else { return }
     checked = now
@@ -84,13 +143,19 @@ final class CaptureHub: NSObject {
   }
   private func mask() {
     epoch += 1
+    #if os(macOS)
+    if let confirmation {
+      confirmation.accessoryView = nil
+      NSApp.abortModal()
+    }
+    #endif
     owner.capsule?.hidePreview()
     for c in owner.cards where c.sourceID != nil {
       c.masked = true
       c.image.image = nil
       c.interrupt(.suspended)
       if denied { c.watcher = nil; c.buttons[1].title = tr("监控") }
-      if !c.frozen { c.last = nil }
+      if !c.frozen && !c.thawing { c.last = nil; c.cached = false }
     }
     sync()
   }
@@ -101,10 +166,32 @@ final class CaptureHub: NSObject {
     }
     owner.layoutChanged()
   }
+  func retry(_ c: Card) {
+    guard !c.closed, !c.source.isTerminated, !suspended else { return }
+    checked = 0
+    checkAccess()
+    guard !denied, !c.stopped else { return }
+    if let key = c.sourceID {
+      if let s = sessions[key], !s.stopping {
+        if s.stopFailed || s.consumers.count == 1 { stop(s) }
+        else {
+          // A single consumer retry must not tear down other cards on this source.
+          s.lanes[c.mirrorID] = nil
+          s.router.replace(s.lanes)
+        }
+      }
+      for other in owner.cards where other.sourceID == key && other.retryRequired {
+        other.retryRequired = false
+      }
+    }
+    c.paused = true
+    promote(c)
+  }
+
   private func invalidate(_ c: Card) {
     c.bindingRevision += 1
     c.interrupt(.stopped)
-    if !c.frozen { c.last = nil; c.image.image = nil }
+    if !c.frozen && !c.thawing { c.last = nil; c.image.image = nil; c.cached = false }
     owner.layoutChanged()
   }
 
@@ -119,9 +206,8 @@ final class CaptureHub: NSObject {
       if previous.contains(c.mirrorID) && !active.contains(c.mirrorID) {
         c.recoveryID += 1
         c.recovering = false
-        if !c.stopped && !c.frozen && !c.masked { store(c) }
+        if !c.stopped && !c.frozen && !c.masked && !c.thawing { store(c) }
         c.output = nil
-        c.stream = nil
       } else if !previous.contains(c.mirrorID) && active.contains(c.mirrorID) {
         c.recoveryID += 1
         recover(c)
@@ -149,6 +235,11 @@ final class CaptureHub: NSObject {
       guard let source = subs.values.first?.demand.source else { continue }
       let s = sessions[key] ?? Session(key, source)
       guard !s.stopping && s.source == source else { continue }
+      if s.stopFailed {
+        s.consumers = subs
+        members(s).forEach { $0.interrupt(.suspended) }
+        continue
+      }
       sessions[key] = s
       if s.grace.expired(at: now) { stop(s); continue }
       s.grace.resume()
@@ -191,7 +282,7 @@ final class CaptureHub: NSObject {
   }
 
   private func drain() {
-    while let id = queue.take() {
+    while let id = queue.take(directOnly: pageChanging) {
       guard let s = sessions[id], !s.stopping, !members(s).isEmpty else {
         queue.finish(id)
         continue
@@ -221,6 +312,9 @@ final class CaptureHub: NSObject {
           self.failure(s, g)
           return
         }
+        let invalid = self.members(s).filter { !BindingCheck(aspect: $0.aspect, rect: $0.region).fits(target.frame.size) }
+        for card in invalid { self.invalidate(card) }
+        guard !self.members(s).isEmpty else { self.stop(s); return }
         let filter = SCContentFilter(desktopIndependentWindow: target)
         let config = SCStreamConfiguration()
         let size = target.frame.size
@@ -241,12 +335,16 @@ final class CaptureHub: NSObject {
         let stream = SCStream(filter: filter, configuration: config, delegate: out)
         s.stream = stream
         s.output = out
+        // An old SCStream can call back even after stop. Never attach its router to a new generation.
         let router = s.router
         out.forward = { router.push($0) }
         self.route(s)
         out.state = { [weak self, weak s] state in
           guard let self, let s, self.valid(s, g) else { return }
-          if state == .stopped { self.failure(s, g) }
+          if state == .stopped {
+            s.stream = nil
+            self.failure(s, g)
+          }
           else {
             s.router.replace([:])
             s.lanes = [:]
@@ -254,8 +352,18 @@ final class CaptureHub: NSObject {
             self.route(s)
           }
         }
-        try stream.addStreamOutput(out, type: .screen, sampleHandlerQueue: DispatchQueue(label: "portal.frames"))
-        try await stream.startCapture()
+        do {
+          try stream.addStreamOutput(out, type: .screen, sampleHandlerQueue: DispatchQueue(label: "portal.frames"))
+          try await stream.startCapture()
+          if self.valid(s, g) {
+            s.running = true
+            self.adjust(s)
+          } else if self.sessions[s.key] !== s || s.stream !== stream {
+            try? await stream.stopCapture()
+          }
+        } catch {
+          if self.valid(s, g) { s.stream = nil; self.failure(s, g) }
+        }
       } catch { self.failure(s, g) }
     }
   }
@@ -277,12 +385,15 @@ final class CaptureHub: NSObject {
 
   private func stop(_ s: Session, retry: Bool = false) {
     guard !s.stopping, sessions[s.key] === s else { return }
+    s.stopFailed = false
+    s.running = false
     queue.cancel(s.key)
     s.stopping = true
     s.generation += 1
     s.retry?.cancel()
     s.retry = nil
     s.router.replace([:])
+    if retry { s.router = FrameRouter() }
     s.lanes = [:]
     s.output?.enabled = false
     s.output?.receive = nil
@@ -292,8 +403,10 @@ final class CaptureHub: NSObject {
       DispatchQueue.main.async {
         guard let self, self.sessions[s.key] === s else { return }
         if error != nil {
-          // Keep ownership until the framework confirms cleanup.
+          // Never free the slot while a physical stream might still be running.
           self.members(s).forEach { $0.interrupt(.suspended) }
+          s.stopping = false
+          s.stopFailed = true
           return
         }
         self.queue.finish(s.key)
@@ -305,8 +418,12 @@ final class CaptureHub: NSObject {
         s.stopping = false
         if retry && !s.consumers.isEmpty && !self.denied && !self.suspended {
           guard s.retries < 3 else {
-            self.members(s).forEach { self.invalidate($0) }
+            for c in self.members(s) {
+              c.retryRequired = true
+              c.interrupt(.suspended)
+            }
             self.sessions[s.key] = nil
+            self.owner.layoutChanged()
             return
           }
           let delay = [0.5, 1.5, 3.0][s.retries] + Double.random(in: 0...0.08)
@@ -329,13 +446,17 @@ final class CaptureHub: NSObject {
   }
 }
 
+
+#if os(macOS)
 extension CaptureHub {
   // Explicit selection only. No replacement is inferred from names or recycled PIDs.
   @MainActor func relink(_ anchor: Card, _ id: UInt32, _ pid: Int32, _ pick: CGRect) async {
     guard let old = anchor.sourceID, let app = NSRunningApplication(processIdentifier: pid),
       !denied, !suspended else { return }
     let permission = epoch
-    let batch = owner.cards.filter { $0.sourceID == old && ($0.stopped || $0 === anchor) }
+    let batch = owner.cards.filter {
+      $0.sourceID == old && ($0.stopped || $0.retryRequired || $0 === anchor)
+    }
     let revisions = batch.map { $0.bindingRevision }
     do {
       let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
@@ -370,17 +491,37 @@ extension CaptureHub {
           (valid ? "" : " · " + tr("连接已断开 · 请重新框选")), target: nil, action: nil)
         button.isEnabled = valid
         button.state = valid && !c.frozen ? .on : .off
-        stack.addArrangedSubview(button)
+        let mapped = c === anchor ? rect : c.region
+        let area = CGRect(x: mapped.minX * CGFloat(preview.width), y: mapped.minY * CGFloat(preview.height),
+          width: mapped.width * CGFloat(preview.width), height: mapped.height * CGFloat(preview.height))
+        let tile = NSImageView()
+        if let crop = preview.cropping(to: area.integral) {
+          tile.image = NSImage(cgImage: crop, size: .zero)
+        } else { button.state = .off; button.isEnabled = false }
+        tile.imageScaling = .scaleProportionallyUpOrDown
+        tile.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        tile.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        button.widthAnchor.constraint(lessThanOrEqualToConstant: 235).isActive = true
+        let row = NSStackView(views: [tile, button])
+        row.orientation = .horizontal
+        stack.addArrangedSubview(row)
         return button
       }
       let watch = NSButton(checkboxWithTitle: tr("监控变化"), target: nil, action: nil)
       stack.addArrangedSubview(watch)
+      let only = NSButton(checkboxWithTitle: tr("仅当前镜像"), target: nil, action: nil)
+      only.isHidden = batch.count < 2
+      stack.addArrangedSubview(only)
       stack.frame.size = stack.fittingSize
       let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 340, height: min(380, stack.frame.height)))
       scroll.documentView = stack
       scroll.hasVerticalScroller = true
       alert.accessoryView = scroll
-      guard alert.runModal() == .alertFirstButtonReturn else { return }
+      confirmation = alert
+      let result = alert.runModal()
+      confirmation = nil
+      alert.accessoryView = nil
+      guard result == .alertFirstButtonReturn else { return }
       let current = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
       guard !app.isTerminated, permission == epoch, CGPreflightScreenCaptureAccess(),
         NSRunningApplication(processIdentifier: pid)?.isEqual(app) == true,
@@ -390,27 +531,37 @@ extension CaptureHub {
       let source = owner.cards.first {
         !$0.stopped && $0.source.isEqual(app) && $0.windowID == id
       }?.sourceID ?? UUID()
+      var skipped = [String]()
       for (i, c) in batch.enumerated() where checks[i].state == .on && checks[i].isEnabled {
-        guard !c.closed, c.bindingRevision == revisions[i], c.sourceID == old else { continue }
+        guard only.state != .on || c === anchor else { continue }
+        guard !c.closed, c.bindingRevision == revisions[i], c.sourceID == old else {
+          skipped.append(c.title)
+          continue
+        }
         c.bindingRevision += 1
         c.source = app
         c.sourceID = source
         c.windowID = id
         c.aspect = window.frame.width / window.frame.height
         if c === anchor { c.region = rect }
+        c.cached = false
+        c.retryRequired = false
         c.stopped = false
         c.paused = true
         c.notification = false
         c.watcher = watch.state == .on && !c.frozen ? Watch(base: nil) : nil
-        if !c.frozen { c.last = nil; c.image.image = nil }
+        if !c.frozen && !c.thawing { c.last = nil; c.image.image = nil }
         c.buttons[0].isEnabled = c.frozen
         c.buttons[1].title = c.watcher == nil ? tr("监控") : tr("取消")
         c.layoutMirror()
       }
       owner.applyLayout()
+      if !skipped.isEmpty { owner.notice(tr("已跳过 %@", skipped.joined(separator: ", "))) }
     } catch { owner.notice(tr("窗口已移动或不可用，请重新框选。")) }
   }
 }
+
+#endif
 
 extension CaptureHub {
   private func cached() -> [Card] {
@@ -420,7 +571,16 @@ extension CaptureHub {
   private func trim(_ severe: Bool = false) {
     let entries = cached()
     var used = entries.reduce(0) { $0 + $1.cacheBytes }
-    for card in entries where severe || used > CachePolicy.soft {
+    #if os(macOS)
+    if !severe {
+      for card in entries where used > CachePolicy.soft {
+        guard let image = card.last, max(image.width, image.height) > 640 else { continue }
+        used -= card.cacheBytes
+        store(card, small: true)
+      }
+    }
+    #endif
+    for card in entries where card.cached && (severe || used > CachePolicy.soft) {
       used -= card.cacheBytes
       card.last = nil
       card.cached = false
@@ -428,11 +588,12 @@ extension CaptureHub {
   }
 
   private func store(_ c: Card, small: Bool = false) {
-    guard let frame = c.last, !c.frozen, !c.masked else { return }
+    guard let frame = c.last, !c.frozen, !c.masked, !c.thawing else { return }
     let binding = c.bindingRevision
     c.image.image = nil
     c.last = nil
     c.cached = false
+    #if os(macOS)
     let limit = CachePolicy.limit(age: now - c.frameTime, pressure: small)
     let scale = min(1, Double(limit) / Double(max(frame.width, frame.height)))
     let w = max(1, Int(Double(frame.width) * scale)), h = max(1, Int(Double(frame.height) * scale))
@@ -452,7 +613,7 @@ extension CaptureHub {
         guard let self else { return }
         self.reserved -= cost
         guard let c, let copy, !c.closed, !c.frozen, !c.masked, !c.stopped,
-          epoch == self.epoch, c.bindingRevision == binding, c.frameTime == serial,
+          self.memory != .severe, epoch == self.epoch, c.bindingRevision == binding, c.frameTime == serial,
           self.owner.demands.active[c.mirrorID] == nil else { return }
         c.last = copy
         c.cached = true
@@ -465,6 +626,7 @@ extension CaptureHub {
         }
       }
     }
+    #endif
   }
 
   private func sleep(_ s: Session) {
@@ -481,7 +643,8 @@ extension CaptureHub {
     c.cached = false
     c.recovering = true
     c.waitStage = 0
-    c.buttons[1].isEnabled = false
+    c.buttons[1].isEnabled = c.watcher != nil
+    if c.last == nil { c.buttons[0].isEnabled = false }
     if c.last == nil { c.image.image = c.source.icon }
     c.layoutMirror()
     let id = c.recoveryID
@@ -501,25 +664,60 @@ private final class FrameLane {
   let token: Subscription
   let rect: CGRect
   let fps: Int
-  let deliver: (CGImage?) -> Void
+  let deliver: (CGImage?, [UInt8]?) -> Void
   private let lock = NSLock()
   private var clock = FrameClock()
   private var queued = [CIImage]()
   private var busy = false
   private var cancelled = false
   private var gap = false
+  private var trailing: CIImage?
+  private var scheduled = false
+  private var inFlight = false
+  private var remaining = 0
+  private var confirmation: (() -> Void)?
 
-  init(_ token: Subscription, rect: CGRect, fps: Int, deliver: @escaping (CGImage?) -> Void) {
+  // At the deadline only wait for work already accepted, never for future frames.
+  func afterPending(_ action: @escaping () -> Void) {
+    let ready = lock.withLock { () -> Bool in
+      remaining = queued.count + (inFlight ? 1 : 0)
+      if remaining == 0 { return true }
+      confirmation = action
+      return false
+    }
+    if ready { action() }
+  }
+
+  init(_ token: Subscription, rect: CGRect, fps: Int, deliver: @escaping (CGImage?, [UInt8]?) -> Void) {
     self.token = token
     self.rect = rect
     self.fps = fps
     self.deliver = deliver
   }
-  func cancel() { lock.withLock { cancelled = true; queued.removeAll() } }
+  func cancel() {
+    lock.withLock {
+      cancelled = true
+      queued.removeAll()
+      trailing = nil
+      confirmation = nil
+    }
+  }
 
   func push(_ image: CIImage, time: Double, renderer: CIContext) {
     let start = lock.withLock { () -> Bool in
-      guard !cancelled, token.demand.watch || clock.accept(time, fps: fps) else { return false }
+      guard !cancelled else { return false }
+      if !token.demand.watch && !clock.accept(time, fps: fps) {
+        // A static window may send just one change during the throttle interval.
+        trailing = image
+        if !scheduled, let next = clock.next {
+          scheduled = true
+          DispatchQueue.global().asyncAfter(deadline: .now() + max(0, next - time)) { [weak self] in
+            self?.flush(renderer)
+          }
+        }
+        return false
+      }
+      trailing = nil
       if queued.count >= (token.demand.watch ? 3 : 1) {
         gap = token.demand.watch
         queued.removeAll()
@@ -532,25 +730,55 @@ private final class FrameLane {
     if start { render(renderer) }
   }
 
+  private func flush(_ renderer: CIContext) {
+    let start = lock.withLock { () -> Bool in
+      scheduled = false
+      guard !cancelled, let frame = trailing else { return false }
+      trailing = nil
+      _ = clock.accept(ProcessInfo.processInfo.systemUptime, fps: fps)
+      queued = [frame]
+      guard !busy else { return false }
+      busy = true
+      return true
+    }
+    if start { render(renderer) }
+  }
+
   private func render(_ renderer: CIContext) {
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
       let frame = self.lock.withLock { () -> CIImage? in
         guard !self.cancelled, !self.queued.isEmpty else { self.busy = false; return nil }
+        self.inFlight = true
         return self.queued.removeFirst()
       }
       guard let frame else { return }
       let crop = cropBox(self.rect, width: frame.extent.width, height: frame.extent.height)
         .intersection(frame.extent)
       let result = crop.isEmpty ? nil : renderer.createCGImage(frame, from: crop)
+      let comparison = self.token.demand.watch ? result.map(fingerprint) : nil
       DispatchQueue.main.async {
         let lost = self.lock.withLock { () -> Bool in
           defer { self.gap = false }
           return self.gap
         }
         guard !self.lock.withLock({ self.cancelled }) else { return }
-        if lost { self.deliver(nil) } else { self.deliver(result) }
-        self.render(renderer)
+        if lost { self.deliver(nil, nil) } else { self.deliver(result, comparison) }
+        var confirm: (() -> Void)?
+        let more = self.lock.withLock { () -> Bool in
+          self.inFlight = false
+          if self.remaining > 0 {
+            self.remaining -= 1
+            if self.remaining == 0 {
+              confirm = self.confirmation
+              self.confirmation = nil
+            }
+          }
+          self.busy = !self.queued.isEmpty && !self.cancelled
+          return self.busy
+        }
+        confirm?()
+        if more { self.render(renderer) }
       }
     }
   }
@@ -565,7 +793,7 @@ private final class FrameRouter {
     lock.withLock {
       for (id, lane) in lanes where next[id] !== lane { lane.cancel() }
       if let latest {
-        for (id, lane) in next where lanes[id] == nil {
+        for (id, lane) in next where lanes[id] == nil || (lanes[id] !== lane && lane.token.demand.watch) {
           lane.push(latest, time: ProcessInfo.processInfo.systemUptime, renderer: renderer)
         }
       }
@@ -584,18 +812,24 @@ private final class FrameRouter {
 }
 
 extension CaptureHub {
+  func afterPending(_ c: Card, action: @escaping () -> Void) {
+    guard let source = c.sourceID, let s = sessions[source],
+      let lane = s.lanes[c.mirrorID], lane.token.demand.watch, !s.stopping else { return }
+    lane.afterPending(action)
+  }
+
   private func route(_ s: Session) {
     let g = s.generation
     var next = [UUID: FrameLane]()
     for c in members(s) {
       let id = c.mirrorID
       guard let token = s.consumers[id] else { continue }
-      let fps = token.demand.watch || token.demand.visible ? 12 : 4
+      let fps = load.level.fps(token.demand, interacting: c.expanded || c.moving)
       if let old = s.lanes[id], old.token == token && old.fps == fps {
         next[id] = old
         continue
       }
-      next[id] = FrameLane(token, rect: c.region, fps: fps) { [weak self, weak s, weak c] image in
+      next[id] = FrameLane(token, rect: c.region, fps: fps) { [weak self, weak s, weak c] image, comparison in
         guard let self, let s, let c, self.valid(s, g), s.consumers[id] == token,
           c.bindingRevision == token.demand.binding, !c.source.isTerminated,
           !c.closed, !c.masked, !c.frozen, !c.stopped else { return }
@@ -606,7 +840,7 @@ extension CaptureHub {
           self.drain()
         }
         s.retries = 0
-        c.accept(image)
+        c.accept(image, comparison: comparison)
       }
     }
     s.lanes = next
@@ -615,7 +849,7 @@ extension CaptureHub {
   }
 
   private func adjust(_ s: Session) {
-    guard let stream = s.stream, let config = s.config, !s.stopping, !s.updating else { return }
+    guard s.running, let stream = s.stream, let config = s.config, !s.stopping, !s.updating else { return }
     let fps = s.lanes.values.map { $0.fps }.max() ?? 0
     guard fps > 0, fps != s.rate else { s.lowerAt = nil; return }
     if fps < s.rate {

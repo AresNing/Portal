@@ -104,9 +104,10 @@ struct StartupQueue {
     priorities[id] = nil
   }
   mutating func finish(_ id: UUID) { running[id] = nil }
-  mutating func take() -> UUID? {
+  mutating func take(directOnly: Bool = false) -> UUID? {
     guard running.count < 4 else { return nil }
     for priority in [Priority.direct, .normal, .preview] {
+      if directOnly && priority != .direct { return nil }
       if priority != .direct && running.values.filter({ $0 != .direct }).count >= 3 { continue }
       if priority == .preview && running.values.contains(.preview) { continue }
       guard let i = waiting.firstIndex(where: { priorities[$0] == priority }) else { continue }
@@ -140,12 +141,36 @@ extension DemandBook {
 }
 
 struct FrameClock {
-  private var next: Double?
+  private(set) var next: Double?
   mutating func accept(_ time: Double, fps: Int) -> Bool {
     guard fps > 0, time.isFinite else { return false }
     let period = 1 / Double(fps)
     if let next, time + 0.002 < next { return false }
-    next = max(time, (next ?? time) - period) + period
+    next = max(time - period * 0.25, next ?? time) + period
+    return true
+  }
+}
+
+enum Load: Int {
+  case normal, busy, severe
+  func fps(_ demand: MirrorDemand, interacting: Bool) -> Int {
+    if demand.watch { return 12 }
+    if demand.visible { return interacting ? [12,12,8][rawValue] : [12,8,4][rawValue] }
+    return demand.preview ? [4,2,0][rawValue] : 0
+  }
+}
+
+struct LoadControl {
+  private(set) var level = Load.normal
+  private var changed: TimeInterval?
+  private var target = Load.normal
+  mutating func update(_ sample: Load, at now: TimeInterval) -> Bool {
+    if sample == level { changed = nil; return false }
+    if target != sample || changed == nil { changed = now; target = sample }
+    let delay = sample.rawValue > level.rawValue ? 0.25 : 5
+    guard now - (changed ?? now) >= delay else { return false }
+    level = sample
+    changed = nil
     return true
   }
 }

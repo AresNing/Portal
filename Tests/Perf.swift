@@ -118,6 +118,6 @@ private func report(_ s: String) { print(s); fflush(stdout) }
   timer?.invalidate()
   for c in cards { c.close() }
   if replay { exit(0) }
-  for _ in 0..<100 where cards.contains(where:{!$0.didStopCapture}) { await sleepMs(20) }
-  exit(cards.allSatisfy({$0.didStopCapture}) ? 0 : 8)
+  for _ in 0..<100 where app.hub.sessionCount != 0 { await sleepMs(20) }
+  exit(app.hub.sessionCount == 0 ? 0 : 8)
 }

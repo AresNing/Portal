@@ -109,6 +109,12 @@ func phaseEvent(_ c: Card, _ event: String) {
   emit("grace")
   await waitMs(1000)
   emit("settle")
+  let dormant = !cards.isEmpty && targets.allSatisfy { ["hide","freeze","dock"].contains($0.mode) }
+  if dormant {
+    for _ in 0..<200 where app.hub.sessionCount != 0 { await waitMs(20) }
+    guard app.hub.sessionCount == 0 else { exit(13) }
+  }
+  emit("sessions", -1, app.hub.sessionCount)
   await waitMs(250)
   let initial = counts
   emit("steady")
@@ -119,16 +125,26 @@ func phaseEvent(_ c: Card, _ event: String) {
     guard (c.watcher != nil) == mode.hasSuffix("watch"), c.alertCount == 0,
       c.docked == mode.hasPrefix("dock"), c.frozen == (mode == "freeze"),
       c.w.isVisible == (mode != "hide"), !c.stopped, !c.paused else { exit(7) }
-    if counters { emit("deliveries", i, counts[i] - initial[i]) }
+    if counters {
+      emit("deliveries", i, counts[i] - initial[i])
+      if ["hide","freeze","dock"].contains(mode) && counts[i] != initial[i] { exit(14) }
+    }
   }
   let selection = targets.first?.mode == "selection"
   if selection { app.showSelection(on: screen) }
   if selection || targets.contains(where: { $0.mode.hasSuffix("watch") || $0.mode == "hide" }) {
     changing = true
     emit("light")
+    if targets.contains(where: { $0.mode == "hide" }) {
+      await waitMs(200)
+      for (i, c) in cards.enumerated() where targets[i].mode == "hide" {
+        emit("reveal", i)
+        c.reveal()
+      }
+    }
     for _ in 0..<600 {
       if targets.indices.allSatisfy({ i in
-        lastCodes[i] == targets[i].code + 1 &&
+        lastCodes[i] == targets[i].code + (targets[i].mode == "freeze" ? 0 : 1) &&
           (!targets[i].mode.hasSuffix("watch") || cards[i].alertCount == 1)
       }) { break }
       await waitMs(5)
@@ -140,18 +156,16 @@ func phaseEvent(_ c: Card, _ event: String) {
     }
     for (i, c) in cards.enumerated() {
       let t = targets[i]
-      if t.mode == "hide" { emit("reveal", i); c.reveal() }
       let expected = t.code + (t.mode == "freeze" ? 0 : 1)
-      if t.mode == "freeze" && lastCodes[i] != t.code + 1 { exit(12) }
       emit("restored", i, shownCodes[i])
-      guard c.w.isVisible, !c.docked, shownCodes[i] == expected, lastCodes[i] == t.code + 1,
+      guard c.w.isVisible, !c.docked, shownCodes[i] == expected, lastCodes[i] == expected,
         c.alertCount == (t.mode.hasSuffix("watch") ? 1 : 0) else { exit(9) }
     }
   }
   emit("cleanup")
   cards.forEach { $0.close() }
-  for _ in 0..<200 where cards.contains(where: { !$0.didStopCapture }) { await waitMs(20) }
-  guard cards.allSatisfy({ $0.didStopCapture }) else { exit(8) }
+  for _ in 0..<200 where app.hub.sessionCount != 0 { await waitMs(20) }
+  guard app.hub.sessionCount == 0 else { exit(8) }
   emit("done")
   exit(0)
 }

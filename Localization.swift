@@ -103,7 +103,6 @@ private let hongKongOverrides: [String: String] = [
   "下一步计划": "下一步計劃",
   "每周活跃用户": "每周活躍用戶",
   "删除后将停止捕获，无法撤销。不会关闭来源窗口。": "刪除後會停止擷取，無法還原。來源視窗不會關閉。",
-  "关闭悬浮窗后仍在捕获。删除镜像或退出可停止。": "關閉浮動視窗後仍會擷取。刪除鏡像或退出App可停止。",
   "全部收起": "全部收起",
   "拖选窗口区域，拖动边角调整大小   ·   回车创建   ·   Esc 取消": "拖移選取範圍，拖動邊角調整大小 · Return 建立 · Esc 取消",
   "监控中": "監察中",
@@ -126,6 +125,9 @@ private let hongKongOverrides: [String: String] = [
 
 // Simplified Chinese key → Traditional Chinese, English, Japanese, Korean, Spanish.
 private let translations: [String: [String]] = [
+  "已跳过 %@": ["已略過 %@", "Skipped %@", "スキップ済み %@", "건너뜀 %@", "Se omitió %@"],
+  "仅当前镜像": ["僅目前鏡像", "Only this mirror", "このミラーのみ", "이 미러만", "Solo este espejo"],
+  "重试": ["重試", "Retry", "再試行", "다시 시도", "Reintentar"],
   "重新关联": ["重新關聯", "Relink", "再関連付け", "다시 연결", "Volver a vincular"],
   "外观": ["外觀", "Appearance", "外観", "모양", "Apariencia"],
   "界面": ["介面", "Interface", "インターフェイス", "인터페이스", "Interfaz"],
@@ -193,7 +195,7 @@ private let translations: [String: [String]] = [
   "删除": ["刪除", "Delete", "削除", "삭제", "Eliminar"],
   "标签组": ["群組", "Groups", "グループ", "그룹", "Grupos"],
   "＋ 新建标签组": ["＋ 新增群組", "＋ New group", "＋ 新規グループ", "＋ 새 그룹", "＋ Nuevo grupo"],
-  "关闭悬浮窗后仍在捕获。删除镜像或退出可停止。": ["關閉浮動視窗後仍會擷取。刪除鏡像或結束應用程式可停止。", "Capture continues after closing the floating window. Delete the mirror or quit to stop.", "フローティングウインドウを閉じてもキャプチャは続きます。停止するにはミラーを削除するかアプリを終了してください。", "플로팅 창을 닫아도 캡처가 계속됩니다. 미러를 삭제하거나 앱을 종료하면 중지됩니다.", "La captura continúa al cerrar la ventana flotante. Elimina el espejo o sal de la app para detenerla."],
+  "隐藏后监控仍会继续。冻结可停止此镜像的监控。": ["隱藏後仍會監看。凍結可停止此鏡像的監看。", "Watching continues while hidden. Freeze this mirror to stop watching.", "非表示にしても監視は続きます。静止すると監視を停止します。", "숨겨도 모니터링은 계속됩니다. 정지하면 이 미러의 모니터링이 중단됩니다.", "La vigilancia continúa al ocultar el espejo. Congélalo para detenerla."],
   "改名": ["改名", "Rename", "名前を変更", "이름 변경", "Renombrar"],
   "删除组": ["刪除群組", "Delete group", "グループを削除", "그룹 삭제", "Eliminar grupo"],
   "标签组操作": ["群組操作", "Group actions", "グループ操作", "그룹 작업", "Acciones del grupo"],

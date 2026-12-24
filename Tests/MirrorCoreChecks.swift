@@ -2,6 +2,7 @@ import Foundation
 
 @main enum Checks {
   static func main() {
+    AppLanguage.test()
     let ids = (0..<20).map { _ in UUID() }
     let source = UUID()
     func visible(_ i: Int) -> MirrorDemand {
@@ -17,6 +18,7 @@ import Foundation
     precondition(book.apply(page(1), version: 3).isEmpty)
     let watch = MirrorDemand(source: source, binding: 1, visible: false, watch: true, preview: false)
     precondition(book.apply([ids[1]: watch], version: 4).count == 4 && book.active.count == 1)
+    print("PASS 1 layout, revision, page delta, hidden watch")
     let monitor = Watch(base: [76,76,76])
     precondition(monitor.changed([255,255,255]) && !monitor.changed([77,77,77]))
     var candidate = Candidate()
@@ -45,6 +47,7 @@ import Foundation
     print("PASS 3 grace, cancellation, cache")
     var queue = StartupQueue()
     for id in ids { queue.request(id, .normal) }
+    precondition(queue.take(directOnly: true) == nil)
     for _ in 0..<3 { precondition(queue.take() != nil) }
     precondition(queue.take() == nil)
     queue.request(ids[19], .direct)
@@ -67,6 +70,19 @@ import Foundation
     let accepted = (0..<12).filter { clock.accept(Double($0)/12, fps: 4) }
     precondition(accepted == [0,3,6,9])
     print("PASS 5 one source, independent consumers, stale subscription, pacing")
-    print("PASS 1 layout, revision, page delta, hidden watch")
+    var control = LoadControl()
+    precondition(!control.update(.busy, at: 0) && control.update(.busy, at: 0.25))
+    precondition(!control.update(.normal, at: 1) && !control.update(.normal, at: 4.99))
+    precondition(control.update(.normal, at: 6))
+    for level in [Load.normal, .busy, .severe] {
+      precondition(level.fps(watch, interacting: false) == 12)
+      precondition(level.fps(visible(0), interacting: false) == [12,8,4][level.rawValue])
+      precondition(level.fps(visible(0), interacting: true) == [12,12,8][level.rawValue])
+    }
+    for version in 8..<108008 {
+      _ = book.apply(version % 2 == 0 ? all : [:], version: version)
+    }
+    precondition(book.active.isEmpty)
+    print("PASS 6 load hysteresis and 108000 layout transitions")
   }
 }

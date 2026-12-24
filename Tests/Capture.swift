@@ -49,6 +49,7 @@ private func corners(_ img: CGImage) -> Bool {
     exit(2)
   }
   let app = Portal()
+  app.hub.observe()
   let path = Bundle.main.executableURL!.deletingLastPathComponent()
   guard CommandLine.arguments.count == 2, let pid = Int32(CommandLine.arguments[1]),
     let input = FileHandle(forWritingAtPath: path.appendingPathComponent("events").path)
@@ -95,11 +96,12 @@ private func corners(_ img: CGImage) -> Bool {
     guard let extra = app.cards.first(where: { $0 !== c }) else {
       throw Failure(reason: "second stream")
     }
-    try check(await until(5) { extra.last != nil }, "second stream active")
+    try check(await until(5) { extra.last != nil }, "second subscription active")
+    try check(app.hub.sessionCount == 1 && app.hub.subscriptionCount == 2, "shared source")
     extra.close()
     try check(
-      await until(4) { extra.didStopCapture && extra.last == nil },
-      "stopCapture completed with live source")
+      await until(4) { app.hub.sessionCount == 1 && app.hub.subscriptionCount == 1 && extra.last == nil },
+      "last remaining subscription survives")
     c.setHover(true)
     c.buttons[1].performClick(nil)
     c.buttons[3].performClick(nil)
@@ -151,13 +153,13 @@ private func corners(_ img: CGImage) -> Bool {
     c.buttons[0].performClick(nil)
     let held = c.image.image
     send("light")
-    try check(await until(4) { bright() }, "new source frame while frozen")
+    try check(await until(4) { app.hub.sessionCount == 0 && !bright() }, "freeze stopped last stream")
     await delay(0.7)
     try check(
       c.image.image === held && c.alertCount == 2 && c.watcher == nil,
       "freeze cancels watch and keeps displayed image")
     c.buttons[0].performClick(nil)
-    try check(c.image.image !== held && c.watcher == nil && !c.frozen, "resume without rearming")
+    try check(await until(4) { bright() && c.image.image !== held && c.watcher == nil && !c.frozen }, "resume without rearming")
     send("min")
     try check(await until(4) { c.paused && !c.stopped }, "minimized source paused")
     send("restore")
@@ -176,7 +178,7 @@ private func corners(_ img: CGImage) -> Bool {
       "source exited without stale live status")
     c.close()
     try check(
-      app.cards.isEmpty && c.stream == nil && c.output == nil && c.last == nil,
+      app.cards.isEmpty && c.output == nil && c.last == nil && app.hub.sessionCount == 0,
       "stream references released")
     result = 0
   } catch { print("FAIL", error) }

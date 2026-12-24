@@ -118,11 +118,15 @@ final class Card: NSObject {
   var aspect: CGFloat = 1
   var candidate = Candidate()
   var masked = false
+  var retryRequired = false
+  var thawing = false
   var previewing = false
   var wantsDisplay = true
   let w: FloatingPanel
   let canvas = Canvas(), badge = NSImageView()
-  var expanded = false, moving = false, notification = false
+  var expanded = false { didSet { if sourceID != nil && oldValue != expanded { owner?.layoutChanged() } } }
+  var moving = false { didSet { if sourceID != nil && oldValue != moving { owner?.layoutChanged() } } }
+  var notification = false
   var samplePhase = false
   var hoverStart: TimeInterval?
   var resizeRelease: CGPoint?
@@ -158,10 +162,6 @@ final class Card: NSObject {
   var last: CGImage?
   #if CAPTURE_E2E
     var countFrame: (() -> Void)?
-  #endif
-  var stream: SCStream?
-  #if CAPTURE_E2E
-    var didStopCapture = false
   #endif
   var output: Frames?
   var sampleTimer: Timer?
@@ -226,12 +226,17 @@ final class Card: NSObject {
     defer { layoutMirror() }
     switch b.tag {
     case 0:
+      guard last != nil, !masked else { return }
+      if sourceID != nil {
+        thawing = frozen
+        if thawing { buttons[0].isEnabled = false }
+      }
       frozen.toggle()
       owner?.layoutChanged()
       b.title = frozen ? tr("恢复") : tr("冻结")
       watcher = nil
       buttons[1].title = tr("监控")
-      buttons[1].isEnabled = !frozen
+      buttons[1].isEnabled = !frozen && !thawing
       if !frozen, let frame = last { show(frame) }
       if !frozen { owner?.hub.promote(self) }
       status.stringValue = frozen ? tr("Ⅱ   已冻结 · 监控已取消") : tr("◉   实时")
@@ -267,7 +272,7 @@ final class Card: NSObject {
   }
   @objc func restoreDockItem() { reveal() }
   @objc func restoreDockStack() {
-    for card in owner?.library.dockStack ?? [] { card.reveal() }
+    for card in owner?.library.dockStack ?? [] { card.reveal(direct: false) }
   }
   func dock() {
     owner?.layoutChanged()
@@ -275,6 +280,7 @@ final class Card: NSObject {
     let area = w.screen?.visibleFrame ?? visibleArea()
     if docked {
       docked = false
+      if wantsDisplay { owner?.hub.promote(self) }
       let center = CGPoint(x: previous.midX, y: previous.midY)
       w.setFrame(fitted(previous, in: screenAtPointer(center)?.visibleFrame ?? area), display: true)
       if !frozen, let last { show(last) }
@@ -328,15 +334,17 @@ final class Card: NSObject {
     buttons[1].isEnabled = watcher != nil
     status.stringValue = tr("来源暂停")
     if stopped {
+      if thawing { frozen = true; thawing = false }
       watcher = nil
       buttons[1].title = tr("监控")
       buttons[1].isEnabled = false
       status.stringValue = tr("连接已断开 · 请重新框选")
     }
   }
-  func accept(_ frame: CGImage) {
+  func accept(_ frame: CGImage, comparison: [UInt8]? = nil) {
     guard !closed, !stopped, !masked, !frozen || sourceID == nil else { return }
     let first = last == nil
+    thawing = false
     #if CAPTURE_E2E
     countFrame?()
     #endif
@@ -355,7 +363,7 @@ final class Card: NSObject {
     last = frame
     if !frozen && !docked && wantsDisplay && w.isVisible {
       show(frame)
-      if first && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+      if first && sourceID == nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
         let lift = CABasicAnimation(keyPath: "transform.scale")
         lift.fromValue = 0.96
         lift.toValue = 1
@@ -367,12 +375,12 @@ final class Card: NSObject {
     }
     guard var watcher else { return }
     if watcher.base == nil {
-      watcher.base = fingerprint(frame)
+      watcher.base = comparison ?? fingerprint(frame)
       self.watcher = watcher
       return
     }
     // 静态窗口可能只产生一次新帧，回到基准时立即取消待发提醒。
-    guard watcher.changed(fingerprint(frame)) else {
+    guard watcher.changed(comparison ?? fingerprint(frame)) else {
       candidate.cancel()
       pending?.invalidate()
       pending = nil
@@ -382,13 +390,17 @@ final class Card: NSObject {
       let token = candidate.start(ProcessInfo.processInfo.systemUptime)
       pending = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
         guard let self, self.watcher != nil else { return }
-        guard !self.closed, !self.paused, !self.masked, !self.frozen,
-          self.candidate.valid(token, at: ProcessInfo.processInfo.systemUptime),
-          self.sourceID == nil || (!self.source.isTerminated && CGPreflightScreenCaptureAccess())
-        else { return }
-        self.watcher = nil
-        self.buttons[1].title = tr("监控")
-        self.alert(tr("画面已变化 · 点击监控重新启用"))
+        let confirm = { [weak self] in
+          guard let self, !self.closed, !self.paused, !self.masked, !self.frozen,
+            self.watcher != nil, self.candidate.valid(token, at: ProcessInfo.processInfo.systemUptime),
+            self.sourceID == nil || (!self.source.isTerminated && CGPreflightScreenCaptureAccess())
+          else { return }
+          self.watcher = nil
+          self.buttons[1].title = tr("监控")
+          self.alert(tr("画面已变化 · 点击监控重新启用"))
+        }
+        if self.sourceID == nil { confirm() }
+        else { self.owner?.hub.afterPending(self, action: confirm) }
       }
     }
   }
@@ -403,7 +415,6 @@ final class Card: NSObject {
       output?.receive = nil
     }
     output = nil
-    stream = nil
     last = nil
     image.image = nil
     w.close()
@@ -446,10 +457,10 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func applyLayout() {
     layoutPending = false
     var snapshot = [UUID: MirrorDemand]()
-    for c in cards where !c.closed && !c.frozen && !c.stopped {
+    for c in cards where !c.closed && !c.frozen && !c.stopped && !c.retryRequired {
       guard let source = c.sourceID else { continue }
       snapshot[c.mirrorID] = MirrorDemand(source: source, binding: c.bindingRevision,
-        visible: c.wantsDisplay && !c.docked, watch: c.watcher != nil, preview: c.previewing)
+        visible: c.wantsDisplay && !c.docked, watch: c.watcher != nil, preview: c.previewing && hub.previewsEnabled)
     }
     let next = demands.version + 1
     _ = demands.apply(snapshot, version: next)
@@ -559,6 +570,7 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func applicationDidChangeScreenParameters(_ notification: Notification) { capsule?.position() }
   func hover() {
     hub.checkAccess()
+    hub.tick(ProcessInfo.processInfo.systemUptime)
     guard overlay == nil else { return }
     let point = NSEvent.mouseLocation
     let now = ProcessInfo.processInfo.systemUptime
@@ -742,6 +754,7 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @MainActor func start(_ id: UInt32, _ pid: Int32, _ pick: CGRect, _ r: CGRect, group: UUID?) async
   {
     do {
+      guard let instance = NSRunningApplication(processIdentifier: pid), !instance.isTerminated else { return }
       let content = try await hub.catalog()
       guard
         let window = content.windows.first(where: {
@@ -753,7 +766,7 @@ final class Portal: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notice(tr("窗口已移动或不可用，请重新框选。"))
         return
       }
-      guard !app.isTerminated, CGPreflightScreenCaptureAccess() else { return }
+      guard !app.isTerminated, app.isEqual(instance), CGPreflightScreenCaptureAccess() else { return }
       let f =
         (NSScreen.screens.first { $0.frame.contains(CGPoint(x: r.midX, y: r.midY)) } ?? NSScreen
         .main!).visibleFrame

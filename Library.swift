@@ -303,6 +303,7 @@ final class Library: ObservableObject {
     present()
   }
   func page(_ delta: Int) {
+    owner.hub.pageChanged()
     save()
     offsets[layoutID] = min(max(0, offset + delta), max(0, showing.count - pagesize))
     present()
@@ -468,8 +469,8 @@ struct Manager: View {
               .padding(8)
           }
         }
-        if model.cards.contains(where: { $0.stream != nil }) {
-          Text(tr("关闭悬浮窗后仍在捕获。删除镜像或退出可停止。")).font(.caption).foregroundStyle(.secondary).fixedSize(
+        if model.cards.contains(where: { $0.sourceID != nil }) {
+          Text(tr("隐藏后监控仍会继续。冻结可停止此镜像的监控。")).font(.caption).foregroundStyle(.secondary).fixedSize(
             horizontal: false, vertical: true
           ).padding(6)
         }
@@ -627,6 +628,9 @@ struct Manager: View {
         }.contentShape(Rectangle())
       }.contextMenu {
         if c.sourceID != nil {
+          if !c.stopped && (c.paused || c.waitStage == 2) {
+            Button(tr("重试")) { model.owner.hub.retry(c) }
+          }
           Button(tr("重新关联")) {
             model.owner.relinking = c
             model.owner.selectRegion()

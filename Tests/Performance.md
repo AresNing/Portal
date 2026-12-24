@@ -22,3 +22,7 @@ fps 和 minFPS 是各路主线程收到裁剪帧的平均与最小速率，按 S
 ## 阶段 0
 
 原参数继续使用旧口径。新增独立入口 `bash Tests/perf.sh phase0 check` 可在 Linux 运行，无需录屏、Swift 或窗口系统。执行计划、历史导入、原生单例、采样边界和未测范围见[阶段 0 基准说明](../docs/MULTI_MIRROR_BASELINE.md)。
+
+## 候选版本
+
+运行 `bash Tests/core.sh` 编译 Swift 状态检查。Linux 另用内存来源执行 CaptureHub 集成检查，不依赖图形框架。旧 probe 阈值保留用于历史对照。候选原生路径通过 `CAPTURE_E2E` 在 Card 接收时计数，关闭全部后等待共享会话回收。真实流和 REPLAY 结果分开保存。阶段 0 的 native 用例可核对候选版本的隐藏后重新展开、冻结与后台零投递。测试限制见[进度记录](../docs/MULTI_MIRROR_STATUS.md)。
