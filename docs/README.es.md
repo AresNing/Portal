@@ -24,6 +24,6 @@ Esta versión tiene firma ad hoc y no está notarizada por Apple. macOS puede bl
 
 Pulsa el ojo y repliega el panel. Un cambio importante durante unos 350 ms genera una sola alerta. Vuelve a pulsar para vigilar de nuevo. Arrastra la esquina inferior derecha para ajustar el tamaño.
 
-**Versión en desarrollo. Procesamiento local en memoria, sin audio ni subidas. La vigilancia continúa al ocultar y se cancela al congelar. Los espejos de una ventana comparten captura. Sin demanda normal se solicita detenerla tras un segundo. El puntero puede activar una vista previa. El espejo sigue la ventana al cambiar de pestaña. Usa el menú contextual para volver a vincularlo. Al salir se borran los espejos y grupos.**
+**Procesamiento local en memoria, sin audio ni subidas. La vigilancia continúa al ocultar y se cancela al congelar. Los espejos de una ventana comparten captura. Sin demanda normal se solicita detenerla tras un segundo. El puntero puede activar una vista previa. El espejo sigue la ventana al cambiar de pestaña. Usa el menú contextual para volver a vincularlo. Al salir se borran los espejos y grupos.**
 
 [Build & CI](RELEASING.md) · [Issues](https://github.com/AresNing/Portal/issues)
