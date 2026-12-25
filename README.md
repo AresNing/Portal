@@ -27,6 +27,6 @@ Drag to move, scroll or pinch to scale, and double-click to restore size. The lo
 ## Privacy and limits
 
 - Native Swift, AppKit, SwiftUI and ScreenCaptureKit. Frames are processed in memory. No audio capture, server, account or upload.
-- **× hides the panel.** In this development build, watching continues while hidden. Freezing cancels watching and detaches that mirror. The last ordinary consumer leaving starts a one-second grace period. Quitting clears mirrors and groups. Preferences persist locally.
+- **× hides the panel.** Watching continues while hidden. Freezing cancels watching and detaches that mirror. When no mirror needs a window for display, watching or preview, Portal requests a stop after one second. Quitting clears mirrors and groups. Preferences persist locally.
 - Mirrors of one window share capture. Hovering can start a preview. Use the library row’s context menu to retry or explicitly relink a source. The binding follows the window, including browser tab changes. More active sources can increase load. Visual alerts can miss small changes. Interact with the original app using Return to Source.
 - [Build, test and release](docs/RELEASING.md) · [Report a bug](https://github.com/AresNing/Portal/issues/new). Use synthetic examples and redact private window content.
