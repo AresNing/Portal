@@ -349,7 +349,12 @@ extension Card {
   var title: String { customTitle.isEmpty ? source.localizedName ?? tr("镜像") : customTitle }
   var stateText: String {
     if stopped { return tr("来源已断开") }
-    if paused { return tr("来源暂停") }
+    if masked || paused || (recovering && waitStage == 2) { return tr("来源暂停") }
+    if recovering {
+      if waitStage == 1 { return tr("正在连接") }
+      let age = Int(max(0, ProcessInfo.processInfo.systemUptime - frameTime))
+      return last == nil ? tr("正在连接") : "◷ " + (age < 1 ? "" : "\(age)s")
+    }
     if frozen { return tr("已冻结") }
     if watcher != nil { return tr("监控中") }
     if notification { return tr("画面已变化") }
@@ -465,14 +470,17 @@ extension Card {
       b.contentTintColor = i == 1 && watcher != nil ? .controlAccentColor : .labelColor
     }
     let name =
-      paused
+      masked || paused || (recovering && waitStage == 2)
       ? "exclamationmark.triangle.fill"
-      : frozen ? "pause.fill" : watcher != nil ? "eye.fill" : notification ? "bell.fill" : ""
+      : recovering ? (waitStage == 0 ? "clock" : "arrow.clockwise") : frozen ? "pause.fill" : watcher != nil ? "eye.fill" : notification ? "bell.fill" : ""
     badge.isHidden = docked || name.isEmpty
     badge.frame = CGRect(x: size.width - 43, y: size.height - 39, width: 28, height: 24)
     badge.image = NSImage(systemSymbolName: name, accessibilityDescription: stateText)
   }
-  func reveal() {
+  func reveal(direct: Bool = true) {
+    if direct { owner?.hub.promote(self) }
+    wantsDisplay = true
+    owner?.layoutChanged()
     guard !closed else { return }
     if docked { dock() }
     if !frozen, let last { show(last) }
@@ -520,7 +528,7 @@ struct GlassPreview: View {
                   Text(card.stateText).font(.caption)
                 } else if card.frozen, let held = card.image.image {
                   Image(nsImage: held).resizable().scaledToFit()
-                } else if let frame = card.last {
+                } else if !card.masked, let frame = card.last {
                   Image(decorative: frame, scale: 1).resizable().scaledToFit()
                 } else { ProgressView().controlSize(.small) }
               }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -584,6 +592,7 @@ final class Capsule {
   var dismissed = false
   var preview: FloatingPanel?
   weak var previewSource: FloatingPanel?
+  var previewCards = [Card]()
   init(_ owner: Portal) {
     self.owner = owner
     panel.onCapsuleMove = { [weak self] frame in
@@ -634,10 +643,16 @@ final class Capsule {
     preview?.close()
     preview = nil
     previewSource = nil
+    previewCards = []
   }
   func tick(_ point: CGPoint, _ now: TimeInterval) {
     guard let owner else { return }
+    defer {
+      let cards = open ? PreviewContent.recent(owner.library).cards : previewCards
+      owner.hub.preview(cards, at: now, dragging: panel.trackingCapsule || previewSource?.trackingCapsule == true)
+    }
     guard !panel.trackingCapsule else { return }
+    if let preview, preview.frame.contains(point) { return }
     let inside = panel.isVisible && panel.frame.contains(point)
     if !inside { dismissed = false }
     if inside == open || dismissed {
@@ -666,6 +681,7 @@ final class Capsule {
     p.ignoresMouseEvents = true
     source.attachedPreview = p
     source.positionPreview()
+    previewCards = Array(content.cards.prefix(3))
     previewSource = source
     preview = p
     p.orderFrontRegardless()

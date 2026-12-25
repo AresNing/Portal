@@ -246,6 +246,8 @@ final class Library: ObservableObject {
   func hide(_ c: Card) {
     save()
     c.setHover(false)
+    c.wantsDisplay = false
+    owner.layoutChanged()
     c.w.orderOut(nil)
     if rail?.isVisible == true {
       if scope == nil {
@@ -265,6 +267,8 @@ final class Library: ObservableObject {
     }
     let area = c.w.screen?.visibleFrame ?? visibleArea()
     c.setHover(false)
+    c.wantsDisplay = false
+    owner.layoutChanged()
     c.w.orderOut(nil)
     app.activate(options: [])
     let origin = returnOrigin ?? CGPoint(x: area.maxX - 148, y: area.minY + 32)
@@ -299,6 +303,7 @@ final class Library: ObservableObject {
     present()
   }
   func page(_ delta: Int) {
+    owner.hub.pageChanged()
     save()
     offsets[layoutID] = min(max(0, offset + delta), max(0, showing.count - pagesize))
     present()
@@ -333,6 +338,8 @@ final class Library: ObservableObject {
     for c in cards {
       c.onShelf = false
       c.setHover(false)
+      c.wantsDisplay = false
+      owner.layoutChanged()
       c.w.orderOut(nil)
     }
     if !folded {
@@ -349,7 +356,7 @@ final class Library: ObservableObject {
         }
         c.w.setFrame(fitted(pos, in: screen?.visibleFrame ?? area), display: true)
         c.layoutMirror()
-        c.reveal()
+        c.reveal(direct: false)
       }
     }
     rail?.orderFrontRegardless()
@@ -462,8 +469,8 @@ struct Manager: View {
               .padding(8)
           }
         }
-        if model.cards.contains(where: { $0.stream != nil }) {
-          Text(tr("关闭悬浮窗后仍在捕获。删除镜像或退出可停止。")).font(.caption).foregroundStyle(.secondary).fixedSize(
+        if model.cards.contains(where: { $0.sourceID != nil }) {
+          Text(tr("隐藏后监控仍会继续。冻结可停止此镜像的监控。")).font(.caption).foregroundStyle(.secondary).fixedSize(
             horizontal: false, vertical: true
           ).padding(6)
         }
@@ -620,6 +627,16 @@ struct Manager: View {
           Spacer()
         }.contentShape(Rectangle())
       }.contextMenu {
+        if c.sourceID != nil {
+          if !c.stopped && (c.paused || c.waitStage == 2) {
+            Button(tr("重试")) { model.owner.hub.retry(c) }
+          }
+          Button(tr("重新关联")) {
+            model.owner.relinking = c
+            model.owner.selectRegion()
+            if model.owner.overlay == nil { model.owner.relinking = nil }
+          }
+        }
         Button(tr("重命名")) {
           if let s = model.prompt(tr("镜像名称"), c.title) {
             c.customTitle = s

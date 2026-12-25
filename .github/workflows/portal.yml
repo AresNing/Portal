@@ -12,7 +12,8 @@ permissions:
 jobs:
   verify:
     name: MVP checks
-    runs-on: macos-26
+    # PRs use a separate hosted image while keeping the arm64 and SDK requirements.
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -23,7 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           bash -n scripts/package.sh
-          test -z "$(git ls-files -- figma Test Tests)"
+          test -z "$(git ls-files -- figma)"
           test -s Resources/Portal.icns
           test -s "releases/$(cat VERSION).md"
           for locale in zh-Hans zh-Hant zh-HK ja ko es; do
@@ -36,6 +37,11 @@ jobs:
           fi
       - name: Build, verify and test extracted app
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          fi
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
           swift --version
           bash scripts/package.sh
           cp "releases/$(cat VERSION).md" dist/notes.md
